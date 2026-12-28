@@ -3,6 +3,9 @@
 A small programming language for Solana programs that obey only a
 post-quantum key.
 
+**$SUST** on Solana: [`DfjXPZWHhYem1Rd7FZgPxKkrU9YDjEpsyXDMHC8buEEE`](https://solscan.io/token/DfjXPZWHhYem1Rd7FZgPxKkrU9YDjEpsyXDMHC8buEEE)
+· [sustlanguage.com](https://sustlanguage.com) · [@Sust_sol](https://x.com/Sust_sol)
+
 ```
 vault Allowance {
     const WINDOW: u64 = 24 * 60 * 60
