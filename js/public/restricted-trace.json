@@ -1,0 +1,178 @@
+{
+  "artifacts_sha256": {
+    "Cargo.lock": "cd6488e6e356eb292def588e3b5ff6202ae2e49331a01dfad9a315be9fc14e53",
+    "Cargo.toml": "fc5f81cd8fac61d10b3a06aeb876df447af67f0054331f3139d513155a6e0e52",
+    "Pair.lean": "c3ab9310ed6a6e2067e052755f9e6f0b2f9587fb1e56a739e7ddc6ae4653d397",
+    "domain.json": "db7a081238569bb4e7bf89ca80bf9629eb5815d6efe377a24b352d849cbb53a1",
+    "idl.json": "77ec83c7c24f66cccbdd570067b9e9e078a917d684505745a85d14d6bdd7946c",
+    "lib.rs": "555024da13a896cb4d24178e8c8e408e4cd5d992652a0d25bfb411ee40cffb38",
+    "program.so": "48c28b5b99d18fbdee68b2c2cbc5139f32aae8df0251272427d0d1ae5192a2e8",
+    "solana.json": "078cbc36cec8b003e6085ce94b63ad648992150fe70156a6d3b22387c1e84101"
+  },
+  "certificate_sha256": "539d39feb61ceaa1e68ba124d89893ce726cd786139287471862e6a46f017b9a",
+  "domain": {
+    "context": "sust-v1",
+    "domain": "SUST-V1/call",
+    "programId": "",
+    "version": 1
+  },
+  "execution": {
+    "initial": {
+      "balances": {
+        "other": 1000000,
+        "recipient": 1000000,
+        "treasury": 10000000
+      },
+      "configured": false,
+      "nonce": 0,
+      "recipient": null
+    },
+    "program_sha256": "48c28b5b99d18fbdee68b2c2cbc5139f32aae8df0251272427d0d1ae5192a2e8",
+    "steps": [
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 1000000,
+            "treasury": 10000000
+          },
+          "configured": false,
+          "nonce": 0,
+          "recipient": null
+        },
+        "call": {
+          "amount": 1,
+          "fn": "pay",
+          "target": "recipient"
+        },
+        "error": 21505
+      },
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 1000000,
+            "treasury": 10000000
+          },
+          "configured": true,
+          "nonce": 1,
+          "recipient": "recipient"
+        },
+        "call": {
+          "fn": "configure",
+          "target": "recipient"
+        },
+        "error": null
+      },
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 1000000,
+            "treasury": 10000000
+          },
+          "configured": true,
+          "nonce": 1,
+          "recipient": "recipient"
+        },
+        "call": {
+          "fn": "configure",
+          "target": "other"
+        },
+        "error": 21504
+      },
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 2000000,
+            "treasury": 9000000
+          },
+          "configured": true,
+          "nonce": 2,
+          "recipient": "recipient"
+        },
+        "call": {
+          "amount": 1000000,
+          "fn": "pay",
+          "target": "recipient"
+        },
+        "error": null
+      },
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 2000000,
+            "treasury": 9000000
+          },
+          "configured": true,
+          "nonce": 2,
+          "recipient": "recipient"
+        },
+        "call": {
+          "amount": 1000001,
+          "fn": "pay",
+          "target": "recipient"
+        },
+        "error": 21507
+      },
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 2000000,
+            "treasury": 9000000
+          },
+          "configured": true,
+          "nonce": 2,
+          "recipient": "recipient"
+        },
+        "call": {
+          "amount": 1,
+          "fn": "pay",
+          "target": "other"
+        },
+        "error": 21506
+      },
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 2000000,
+            "treasury": 9000000
+          },
+          "configured": true,
+          "nonce": 2,
+          "recipient": "recipient"
+        },
+        "call": {
+          "amount": 0,
+          "fn": "pay",
+          "target": "recipient"
+        },
+        "error": 21507
+      },
+      {
+        "after": {
+          "balances": {
+            "other": 1000000,
+            "recipient": 2000001,
+            "treasury": 8999999
+          },
+          "configured": true,
+          "nonce": 3,
+          "recipient": "recipient"
+        },
+        "call": {
+          "amount": 1,
+          "fn": "pay",
+          "target": "recipient"
+        },
+        "error": null
+      }
+    ]
+  },
+  "format": "sust-restricted-trace-v1",
+  "source_sha256": "88c9eee61ba22af9a99dc63fb6e2310455656414f7995a0f7b03dfd7e7a68a54"
+}

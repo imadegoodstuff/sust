@@ -6,7 +6,7 @@ mod effects;
 
 use crate::check::{Function, Op, Program, StateField, Val};
 use crate::lex::Pos;
-use crate::parse::{BinOp as B, Constraint, Expr, ExprKind, Stmt, Type, Vault};
+use crate::parse::{BinOp as B, Expr, ExprKind, Stmt, Type, Vault};
 use effects::{Budget, Effects, Kind, Spend};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -522,7 +522,7 @@ pub fn analyze<'a>(ast: &Vault, program: &'a Program) -> Report<'a> {
         let mut env = Facts::default();
         let mut effects = Effects::default();
         for (name, constraint) in &f.constraints {
-            if matches!(constraint, Constraint::Token2022 { .. }) {
+            if constraint.decimals().is_some() {
                 env.token2022.insert(Slot::Binding(name.clone()));
             }
         }

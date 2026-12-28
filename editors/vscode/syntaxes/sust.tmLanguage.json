@@ -16,6 +16,10 @@
       "captures": { "1": { "name": "storage.modifier.sust" }, "2": { "name": "variable.other.constant.sust" } }
     },
     { "name": "storage.type.sust", "match": "\\b(vault|state|fn|let|const|bool|address|u64)\\b" },
+    {
+      "match": ":\\s*(signer|treasury_pda|pda|token_account|token2022_account|associated_token|associated_token2022)\\b",
+      "captures": { "1": { "name": "storage.type.sust" } }
+    },
     { "name": "storage.modifier.sust", "match": "\\bguarded\\b" },
     { "name": "keyword.control.sust", "match": "\\b(if|else|require)\\b" },
     { "name": "variable.language.sust", "match": "\\bself\\b" },

@@ -74,12 +74,22 @@ enum ConstValue {
     Bool(bool),
 }
 
+// Immutable copies share an identity. A state write changes the field's
+// identity, never the identity of an earlier snapshot held by a local.
+#[derive(Clone, PartialEq, Eq)]
+enum Origin {
+    Param(String),
+    State(usize, usize),
+}
+
 struct Checker {
     /// Constants, then the current function's parameters and visible locals.
     names: HashMap<String, Binding>,
     state: HashMap<String, (usize, Type)>,
-    /// Includes immutable local aliases while in their defining scope.
+    /// Constraints are attached only to parameters, never to stored state.
     constraints: HashMap<String, Constraint>,
+    aliases: HashMap<String, Origin>,
+    state_versions: HashMap<usize, usize>,
     /// True while a constant's value is being checked.
     in_const: bool,
     tokens: bool,
@@ -88,7 +98,7 @@ struct Checker {
 pub fn check(vault: &Vault) -> Result<Program, Error> {
     let mut c = Checker {
         names: HashMap::new(), state: HashMap::new(), constraints: HashMap::new(),
-        in_const: false, tokens: false,
+        aliases: HashMap::new(), state_versions: HashMap::new(), in_const: false, tokens: false,
     };
 
     // State layout: fields in source order, no padding.
@@ -147,6 +157,7 @@ pub fn check(vault: &Vault) -> Result<Program, Error> {
             return Err(Error::new(f.pos, format!("function '{}' is declared twice", f.name)));
         }
         c.names = consts.clone();
+        c.state_versions.clear();
         let mut params = Vec::new();
         for p in &f.params {
             c.declare(&p.name, Binding::Param(p.ty), p.pos)?;
@@ -169,11 +180,17 @@ impl Checker {
         let mut mints = HashMap::new();
         for p in &f.params {
             let Some(c) = &p.constraint else { continue };
-            let decimals = match c {
-                Constraint::Token { .. } => None,
-                Constraint::Token2022 { decimals, .. } => Some(*decimals),
-                _ => continue,
-            };
+            if let Constraint::Pda { seed } = c {
+                if !matches!(self.names.get(seed), Some(Binding::Param(Type::Address)))
+                    || !matches!(self.constraints.get(seed), None | Some(Constraint::Signer))
+                {
+                    return Err(Error::new(p.pos, format!("PDA seed '{seed}' must name an address or signer parameter")));
+                }
+            }
+            if !c.is_token() {
+                continue;
+            }
+            let decimals = c.decimals();
             self.tokens = true;
             if let Some(mint) = c.mint() {
                 if !matches!(self.names.get(mint), Some(Binding::Param(Type::Address)))
@@ -187,30 +204,53 @@ impl Checker {
             }
             if let Some(owner) = c.owner() {
                 if !matches!(self.names.get(owner), Some(Binding::Param(Type::Address)))
-                    || !matches!(self.constraints.get(owner), None | Some(Constraint::Signer | Constraint::TreasuryPda))
+                    || self.constraints.get(owner).is_some_and(Constraint::is_token)
                 {
-                    return Err(Error::new(p.pos, format!("owner '{owner}' must name an address, signer or treasury_pda parameter")));
+                    return Err(Error::new(p.pos, format!("owner '{owner}' must name an address, signer, treasury_pda or pda parameter")));
                 }
             }
         }
         Ok(())
     }
 
-    fn constraint(&self, value: &Val) -> Option<&Constraint> {
+    fn origin(&self, value: &Val) -> Origin {
         match value {
-            Val::Param(n) | Val::Local(n) => self.constraints.get(n),
-            _ => None,
+            Val::Param(n) => Origin::Param(n.clone()),
+            Val::Local(n) => self.aliases[n].clone(),
+            Val::State { offset, .. } => Origin::State(*offset, *self.state_versions.get(offset).unwrap_or(&0)),
+            _ => unreachable!("only address expressions have an origin"),
+        }
+    }
+
+    fn constraint(&self, value: &Val) -> Option<&Constraint> {
+        match self.origin(value) {
+            Origin::Param(n) => self.constraints.get(&n),
+            Origin::State(..) => None,
         }
     }
 
     fn check_pair(&self, from: &Val, to: &Val, pos: Pos) -> Result<(), Error> {
-        use Constraint::*;
+        let same = || Error::new(pos, "transfer_token cannot transfer to the same account");
+        if self.origin(from) == self.origin(to) {
+            return Err(same());
+        }
         match (self.constraint(from), self.constraint(to)) {
             (None, None) => Ok(()), // V1, always classic SPL
-            (Some(Token { mint: a, .. }), Some(Token { mint: b, .. }))
-                if a.is_none() || b.is_none() || a == b => Ok(()),
-            (Some(Token2022 { mint: a, decimals: x, .. }), Some(Token2022 { mint: b, decimals: y, .. }))
-                if a == b && x == y => Ok(()),
+            (Some(a), Some(b)) if a.is_token() && b.is_token() && a.decimals() == b.decimals()
+                && (a.mint().is_none() || b.mint().is_none() || a.mint() == b.mint()) =>
+            {
+                let treasury = |name: &str| matches!(self.constraints.get(name), Some(Constraint::TreasuryPda));
+                if a.owner().is_some_and(|owner| !treasury(owner)) {
+                    return Err(Error::new(pos, "transfer_token source owner must be treasury_pda when specified"));
+                }
+                // Two treasury names still refer to one PDA, hence one ATA.
+                if matches!(a, Constraint::AssociatedToken { .. })
+                    && matches!(b, Constraint::AssociatedToken { .. }) && b.owner().is_some_and(treasury)
+                {
+                    return Err(same());
+                }
+                Ok(())
+            }
             _ => Err(Error::new(pos, "transfer_token requires two plain addresses or matching token accounts with the same program, mint and decimals")),
         }
     }
@@ -249,8 +289,8 @@ impl Checker {
                         }
                     }
                     self.declare(name, Binding::Local(found), *pos)?;
-                    if let Some(c) = self.constraint(&val).cloned() {
-                        self.constraints.insert(name.clone(), c);
+                    if found == Type::Address {
+                        self.aliases.insert(name.clone(), self.origin(&val));
                     }
                     declared.push(name.clone());
                     Op::Let { name: name.clone(), ty: found, value: val }
@@ -264,6 +304,9 @@ impl Checker {
                             format!("self.{field} is {} but the value is {}", ty.name(), found.name()),
                         ));
                     }
+                    if ty == Type::Address {
+                        *self.state_versions.entry(offset).or_default() += 1;
+                    }
                     Op::Set { offset, ty, value: val }
                 }
                 Stmt::Require { cond, code, pos } => {
@@ -276,8 +319,14 @@ impl Checker {
                 }
                 Stmt::If { cond, then, els, .. } => {
                     let val = self.expect(cond, Type::Bool, "the condition of 'if'")?;
+                    let entry = self.state_versions.clone();
                     let then = self.block(then, func, requires)?;
+                    let left = std::mem::replace(&mut self.state_versions, entry);
                     let els = self.block(els, func, requires)?;
+                    for (offset, version) in left {
+                        let current = self.state_versions.entry(offset).or_default();
+                        *current = (*current).max(version);
+                    }
                     Op::If { cond: val, then, els }
                 }
                 Stmt::Transfer { to, amount, pos } => {
@@ -300,7 +349,7 @@ impl Checker {
         }
         for name in declared {
             self.names.remove(&name);
-            self.constraints.remove(&name);
+            self.aliases.remove(&name);
         }
         Ok(out)
     }
@@ -359,7 +408,7 @@ impl Checker {
                     return Err(not_const("token_balance()"));
                 }
                 let account = self.expect(account, Type::Address, "the argument of token_balance")?;
-                if matches!(self.constraint(&account), Some(Constraint::Signer | Constraint::TreasuryPda)) {
+                if self.constraint(&account).is_some_and(|c| !c.is_token()) {
                     return Err(Error::new(e.pos, "token_balance requires an address or token account"));
                 }
                 self.tokens = true;
@@ -454,4 +503,55 @@ fn fold_int(op: BinOp, x: u64, y: u64) -> Result<Val, String> {
         BinOp::Ge => Val::Bool(x >= y),
         BinOp::And | BinOp::Or => unreachable!("type checked above"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    fn rejected(params: &str, body: &str, reason: &str) {
+        let src = format!("vault V {{ state {{ saved: address }} guarded fn f({params}) {{ {body} }} }}");
+        let Err(err) = crate::compile(&src) else { panic!("accepted {src}") };
+        assert!(err.msg.contains(reason), "{}: {}", src, err.msg);
+    }
+
+    #[test]
+    fn derived_constraints_require_valid_references_and_consistent_types() {
+        for seed in ["x:u64", "x:treasury_pda", "x:token_account", "x:pda(y),y:address"] {
+            rejected(&format!("p:pda(x),{seed}"), "", "PDA seed");
+        }
+        rejected("p:pda(p)", "", "PDA seed");
+        rejected("p:pda(missing)", "", "PDA seed");
+        rejected("p:pda(x),x:signer", "let y=p require token_balance(y)>0", "token_balance requires");
+        rejected("p:pda(x),x:address", "transfer(p,1)", "transfer requires");
+        rejected("x:associated_token(m),m:address", "", "expected ','");
+        rejected("x:associated_token2022(m,6),m:address", "", "expected ','");
+        rejected("x:associated_token2022(m,256,t),m:address,t:address", "", "decimals");
+        rejected("x:associated_token(m,t),m:signer,t:address", "", "plain address");
+        rejected("x:associated_token(m,t),m:address", "", "owner");
+        rejected("x:associated_token(m,t),m:address,t:token_account", "", "owner");
+        rejected("x:associated_token(m,t),m:address,t:signer,y:token2022_account(m,6)", "", "inconsistent");
+        rejected("x:associated_token2022(m,0,t),m:address,t:signer,y:token2022_account(m,6)", "", "inconsistent");
+        rejected("x:associated_token(m,t),m:address,t:treasury_pda,y:address", "transfer_token(x,y,1)", "matching");
+    }
+
+    #[test]
+    fn reject_known_self_transfers_and_non_treasury_sources() {
+        for body in [
+            "transfer_token(x,x,1)",
+            "let a=x let b=a if flag { let c=x transfer_token(c,b,1) }",
+            "let a=self.saved let b=a transfer_token(b,self.saved,1)",
+            "let a=self.saved if flag {self.saved=x} else {transfer_token(a,self.saved,1)}",
+        ] {
+            rejected("x:address,flag:bool", body, "same account");
+        }
+        rejected("x:token_account", "let a=x transfer_token(x,a,1)", "same account");
+        rejected("x:associated_token(m,t),y:associated_token(m,u),t:treasury_pda,u:treasury_pda,m:address",
+                 "transfer_token(x,y,1)", "same account");
+        rejected("x:associated_token(m,w),y:token_account(m),m:address,w:signer",
+                 "let a=x transfer_token(a,y,1)", "source owner");
+        rejected("x:token2022_account(m,6,p),y:associated_token2022(m,6,w),m:address,p:pda(w),w:address",
+                 "transfer_token(x,y,1)", "source owner");
+        crate::compile("vault V { state { saved: address } guarded fn f(x:address) {
+            let old=self.saved self.saved=x transfer_token(old,self.saved,1)
+        } }").unwrap();
+    }
 }

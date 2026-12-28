@@ -3,7 +3,7 @@
       {"name":"payer","signer":true,"writable":true},{"name":"vault","writable":true},
       {"name":"system_program","address":"11111111111111111111111111111111"}
     ],"args":[
-      {"name":"pq_pk","type":{"array":["u8",32]}},{"name":"hybrid","type":"bool"},
+      {"name":"pq_pk","type":{"array":["u8",32]}},{"name":"policy","type":"u8","docs":["Bit 0: hybrid, 1: operator 128f, 2: recovery 128f. Other bits must be zero."]},
       {"name":"ed25519_pk","type":"pubkey"},{"name":"operator","type":"pubkey"},
       {"name":"recovery","type":"pubkey"},{"name":"recovery_pq","type":{"array":["u8",32]}},
       {"name":"delay_slots","type":"u64"}
@@ -24,25 +24,28 @@
     {"name":"cleanup","discriminator":[38],"accounts":[{"name":"refund_authority","writable":true},{"name":"session","writable":true}],"args":[]},
     {"name":"finalize","discriminator":[39],"accounts":[{"name":"vault","writable":true}],"args":[]}
   ],
-  "accounts":[{"name":"Vault","discriminator":[3]},{"name":"Session","discriminator":[4]}],
+  "accounts":[{"name":"Vault","discriminator":[3]},{"name":"Session","discriminator":[4]},{"name":"FastSession","discriminator":[5]}],
   "types":[
     {"name":"Action","type":{"kind":"enum","variants":[
       {"name":"call","fields":[{"defined":{"name":"GuardedCall"}}]},
       {"name":"rotate","fields":[{"defined":{"name":"NextKeys"}}]},
       {"name":"cancel"},
-      {"name":"propose","fields":[{"defined":{"name":"NextKeys"}}]}
+      {"name":"propose","fields":[{"defined":{"name":"NextKeys"}}]},
+      {"name":"migrate","fields":[{"name":"next_suite","type":"u8"},{"name":"keys","type":{"defined":{"name":"NextKeys"}}}]}
     ]}},
     {"name":"NextKeys","type":{"kind":"struct","fields":[
       {"name":"pq_pk","type":{"array":["u8",32]}},{"name":"operator","type":"pubkey"},{"name":"ed25519_pk","type":"pubkey"}
     ]}},
     {"name":"Vault","type":{"kind":"struct","fields":[
-      {"name":"bump","type":"u8"},{"name":"treasury_bump","type":"u8"},{"name":"hybrid","type":"bool"},
+      {"name":"bump","type":"u8"},{"name":"treasury_bump","type":"u8"},{"name":"policy","type":"u8"},
       {"name":"pq_pk","type":{"array":["u8",32]}},{"name":"ed25519_pk","type":"pubkey"},{"name":"nonce","type":"u64"},
       {"name":"state","type":{"defined":{"name":"VaultState"}}},{"name":"genesis","type":{"array":["u8",32]}},
       {"name":"key_version","type":"u64"},{"name":"operator","type":"pubkey"},{"name":"recovery","type":"pubkey"},
       {"name":"delay_slots","type":"u64"},{"name":"pending_slot","type":"u64"},{"name":"next_keys","type":{"defined":{"name":"NextKeys"}}},
       {"name":"recovery_pq","type":{"array":["u8",32]}}
     ]}},
+    {"name":"FastSession","docs":["Read the same prefix as Session. Once grown, another 9232 signature bytes follow the prefix without a length field."],
+      "type":{"kind":"struct","fields":[{"name":"prefix","type":{"defined":{"name":"Session"}}}]}},
     {"name":"Session","type":{"kind":"struct","fields":[
       {"name":"status","type":"u8"},{"name":"bump","type":"u8"},{"name":"stage","type":"u8"},
       {"name":"authority","type":"pubkey"},{"name":"vault","type":"pubkey"},{"name":"nonce","type":"u64"},

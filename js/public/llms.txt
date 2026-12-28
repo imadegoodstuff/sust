@@ -12,10 +12,14 @@
 - Compiler diagnostics: https://sustlanguage.com/docs#analysis
 - Verify local builds: https://sustlanguage.com/docs#verification
 - V2, lifecycle and recovery: https://sustlanguage.com/docs#v2
-- Public benchmark: https://sustlanguage.com/security-v2.json
+- V2 suite migration and ATA benchmark: https://sustlanguage.com/agility.json
+- Certified Restricted V1 execution trace, eight confirmed transactions, not a general proof: https://sustlanguage.com/restricted-trace.json
+- V2 operator and recovery independently select SLH-DSA-SHA2-128s or 128f. Purpose 4 migrates the operator suite with current authorization and a new public key. ML-DSA-65 is offline only.
 - Typed accounts: https://sustlanguage.com/examples/typed_vault.sust
+- PDA and canonical associated_token(mint, owner): https://sustlanguage.com/examples/constrained.sust
+- associated_token2022(mint, 6, owner): https://sustlanguage.com/examples/associated.sust
 - Hosted transaction builders are V1. For V2 use local sustc build --genesis-hash with an independently trusted full genesis hash, and js/v2.js. Do not substitute a V1 message, account, or IDL.
-- Inspect report.functions[].effects for state access, account constraints and transfer bounds. MAX_SOL_PER_CALL is an optional u64 constant in lamports. Enforce it with --strict. Token-2022 requires explicit mint, decimals and no extensions.
+- Inspect report.functions[].effects for state access, account constraints and transfer bounds. MAX_SOL_PER_CALL is an optional u64 constant in lamports. Enforce it with --strict. Token-2022 requires explicit mint and decimals, base layouts except ImmutableOwner on canonical ATAs. SDK senders and MCP call builders can derive omitted treasury_pda, pda(seed) and ATA parameters.
 - More examples: allowance.sust, split.sust and token_vault.sust under /examples/.
 
 ## Workflow

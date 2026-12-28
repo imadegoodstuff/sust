@@ -46,6 +46,24 @@ assert.equal(effects.transfers[0].kind, "token2022Transfer");
 assert.equal(effects.transfers[0].amountUpperBound, "1000000");
 assert.equal(effects.accountConstraints[0].constraint, "signer");
 assert.equal((await json("/security-v2.json")).runtime.checks.length, 13);
+assert.deepEqual((await json("/agility.json")).suiteMigration.operator, ["128s", "128f", "128s"]);
+const trace = await json("/restricted-trace.json");
+assert.equal(trace.execution.program_sha256, trace.artifacts_sha256["program.so"]);
+assert.equal(trace.execution.steps.length, 8);
+assert.equal(trace.execution.steps.filter(step => step.error === null).length, 3);
+assert.equal(trace.execution.steps.at(-1).after.nonce, 3);
+for (const [name, constraint] of [["constrained", "associated_token"], ["associated", "associated_token2022"]]) {
+  assert(home.includes(`<option>${name}.sust</option>`));
+  const source = await text(`/examples/${name}.sust`);
+  const result = await json("/api/compile", { source });
+  assert(result.ok, result.error);
+  const params = result.idl.functions.find(f => f.name === "pay").params;
+  assert.equal(params.find(p => p.name === "profile").seed, "owner");
+  assert.equal(params.find(p => p.name === "src").constraint, constraint);
+  assert.equal(params.find(p => p.name === "dst").owner, "owner");
+  const incorrect = await json("/api/compile", { source: source.replace(", dst, amount)", ", src, amount)") });
+  assert(!incorrect.ok && incorrect.error, "reject known self-transfers");
+}
 const open = { source: "vault V { guarded fn pay(user: address, amount: u64) {\n transfer(user, amount)\n} }" };
 const audit = await json("/api/audit", open);
 assert.deepEqual(audit.report.diagnostics.map(d => [d.code, d.line, d.column]), [["S101", 2, 2], ["S103", 2, 2]]);

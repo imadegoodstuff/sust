@@ -108,8 +108,13 @@ fn precondition(name: &str, c: &Constraint) -> String {
     let arg = |n: Option<&str>| n.map_or_else(|| "None".to_string(), |n| format!("Some(&p_{n})"));
     let extra = match c {
         Constraint::Signer | Constraint::TreasuryPda => String::new(),
+        Constraint::Pda { seed } => format!(", &p_{seed}"),
         Constraint::Token { .. } => format!(", {}, {}", arg(c.mint()), arg(c.owner())),
         Constraint::Token2022 { mint, decimals, .. } => format!(", &p_{mint}, {decimals}, {}", arg(c.owner())),
+        Constraint::AssociatedToken { mint, decimals, owner } => match decimals {
+            None => format!(", &p_{mint}, &p_{owner}"),
+            Some(d) => format!(", &p_{mint}, {d}, &p_{owner}"),
+        },
     };
     format!("cx.require_{}(&p_{name}{extra})", c.name())
 }
@@ -188,10 +193,12 @@ fn block<'a>(o: &mut String, ops: &'a [Op], depth: usize, copies: &mut Copies<'a
             Op::TransferToken { from, to, amount } => {
                 let from = fold(from, copies);
                 let call = match constraint(&from, f) {
-                    Some(Constraint::Token2022 { mint, decimals, .. }) => {
+                    Some(Constraint::Token2022 { mint, decimals, .. }
+                        | Constraint::AssociatedToken { mint, decimals: Some(decimals), .. }) => {
                         format!("transfer_token2022(&from, &to, &p_{mint}, {decimals}, amount)")
                     }
-                    Some(Constraint::Token { .. }) => "transfer_typed_token(&from, &to, amount)".into(),
+                    Some(Constraint::Token { .. } | Constraint::AssociatedToken { decimals: None, .. }) =>
+                        "transfer_typed_token(&from, &to, amount)".into(),
                     None => "transfer_token(&from, &to, amount)".into(),
                     _ => unreachable!("checker rejected a non-token source"),
                 };
@@ -298,9 +305,9 @@ fn render(v: &Val, f: &Function) -> String {
         Val::Now => "cx.now()?".to_string(),
         Val::Balance => "cx.balance()".to_string(),
         Val::TokenBalance(account) => {
-            let method = match constraint(account, f) {
-                Some(Constraint::Token2022 { .. }) => "token2022_balance",
-                _ => "token_balance",
+            let method = match constraint(account, f).and_then(Constraint::decimals) {
+                Some(_) => "token2022_balance",
+                None => "token_balance",
             };
             format!("cx.{method}(&({}))?", val(account))
         }
@@ -332,10 +339,13 @@ fn render(v: &Val, f: &Function) -> String {
 
 fn metadata(c: &Constraint) -> String {
     let mut out = format!(", \"constraint\": \"{}\"", c.name());
+    if let Constraint::Pda { seed } = c {
+        let _ = write!(out, ", \"seed\": \"{seed}\"");
+    }
     if let Some(mint) = c.mint() {
         let _ = write!(out, ", \"mint\": \"{mint}\"");
     }
-    if let Constraint::Token2022 { decimals, .. } = c {
+    if let Some(decimals) = c.decimals() {
         let _ = write!(out, ", \"decimals\": {decimals}");
     }
     if let Some(owner) = c.owner() {
@@ -352,7 +362,7 @@ pub fn idl(program: &Program) -> String {
     let _ = writeln!(o, "  \"crate\": \"{}\",", crate_name(&program.name));
     let _ = writeln!(o, "  \"stateLen\": {},", program.state_len);
     let _ = writeln!(o, "  \"tokens\": {},", program.tokens);
-    if program.funcs.iter().any(|f| f.constraints.values().any(|c| matches!(c, Constraint::Token2022 { .. }))) {
+    if program.funcs.iter().any(|f| f.constraints.values().any(|c| c.decimals().is_some())) {
         o.push_str("  \"token2022\": true,\n");
     }
 
@@ -506,6 +516,45 @@ mod tests {
             transfer_token(signer,token_account,1) } }").unwrap();
         assert!(rust(&legacy, "t").contains("cx.transfer_token(&from, &to, amount)?;"));
         assert!(!idl(&legacy).contains("constraint") && !idl(&legacy).contains("token2022"));
+    }
+
+    #[test]
+    fn native_constraints_round_trip_and_preserve_typed_routes() {
+        let src = include_str!("../../examples/constrained.sust");
+        let classic = crate::compile(src).unwrap();
+        assert_eq!(crate::fmt::format(src).unwrap(), src.replace("\r\n", "\n"));
+        let code = rust(&classic, "t");
+        assert!(code.contains("cx.require_pda(&p_profile, &p_owner)?;"));
+        assert!(code.contains("cx.require_associated_token(&p_src, &p_mint, &p_treasury)?;"));
+        assert!(code.contains("cx.token_balance(&(p_src))?"));
+        assert!(code.contains("cx.transfer_typed_token(&from, &to, amount)?;"));
+        let json = idl(&classic);
+        assert!(json.contains(r#""type": "address", "constraint": "pda", "seed": "owner""#));
+        assert!(json.contains(r#""constraint": "associated_token", "mint": "mint", "owner": "treasury""#));
+        assert!(classic.tokens && !json.contains("token2022"));
+
+        let src = "vault V { guarded fn pay(x:associated_token2022(m,6,t),y:token2022_account(m,6,p),
+            p:pda(seed),seed:address,m:address,t:treasury_pda) {
+            let a=x let b=a transfer_token(b,y,token_balance(b))
+        } }";
+        let modern = crate::compile(src).unwrap();
+        let code = rust(&modern, "t");
+        assert!(code.contains("args.finish()?;\n            cx.require_associated_token2022(&p_x, &p_m, 6, &p_t)?;"));
+        assert!(code.contains("cx.require_pda(&p_p, &p_seed)?;"));
+        assert!(code.contains("cx.token2022_balance(&(p_x))?"));
+        assert!(code.contains("cx.transfer_token2022(&from, &to, &p_m, 6, amount)?;"));
+        let json = idl(&modern);
+        assert!(json.contains(r#""constraint": "associated_token2022", "mint": "m", "decimals": 6, "owner": "t""#));
+        let formatted = crate::fmt::format(src).unwrap();
+        assert_eq!(rust(&crate::compile(&formatted).unwrap(), "t"), code);
+        for idl in [solana_idl, solana_idl_v2] {
+            let json = idl(&modern, "11111111111111111111111111111111");
+            assert!(json.contains("associated_token2022(m, 6, t)") && json.contains("pda(seed)"));
+        }
+        let unused = crate::compile("vault V { guarded fn f(x:associated_token2022(m,0,w),m:address,w:address) {} }").unwrap();
+        assert!(unused.tokens && idl(&unused).contains(r#""token2022": true"#));
+        let pda = crate::compile("vault V { guarded fn f(x:pda(seed),seed:address) {} }").unwrap();
+        assert!(!pda.tokens && rust(&pda, "t").contains("cx.require_pda(&p_x, &p_seed)?;"));
     }
 
     #[test]

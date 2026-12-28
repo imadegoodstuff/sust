@@ -40,6 +40,7 @@ run_cmd do
 #print axioms Sust.Protocol.transact_commit
 #print axioms Sust.Artifact.packed_safe
 #print axioms Sust.Artifact.certify
+#print axioms Sust.Artifact.Certified.mint_agreement
 #print axioms Sust.Artifact.commit_safe
 #print axioms Sust.Artifact.rollback
 #print axioms Sust.Artifact.pay_spec

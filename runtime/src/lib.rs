@@ -382,6 +382,10 @@ fn write(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramR
 }
 
 fn append_chunk(d: &mut [u8], header: usize, data: &[u8]) -> ProgramResult {
+    append_signature(d, header, SIG_LEN, data)
+}
+
+fn append_signature(d: &mut [u8], header: usize, length: usize, data: &[u8]) -> ProgramResult {
     if data.len() < 3 { return Err(SustError::BadInstruction.into()); }
     let offset = rd_u16(data, 0) as usize;
     let chunk = &data[2..];
@@ -393,12 +397,12 @@ fn append_chunk(d: &mut [u8], header: usize, data: &[u8]) -> ProgramResult {
         return Err(SustError::OutOfOrderWrite.into());
     }
     let end = written.checked_add(chunk.len()).ok_or(SustError::Overflow)?;
-    if end > SIG_LEN {
+    if end > length || end > d.len() - header {
         return Err(SustError::SignatureTooLong.into());
     }
     d[header + written..header + end].copy_from_slice(chunk);
     d[S_WRITTEN..S_WRITTEN + 2].copy_from_slice(&(end as u16).to_le_bytes());
-    if end == SIG_LEN {
+    if end == length {
         d[S_STATUS] = STATUS_VERIFYING;
         d[S_STAGE] = 0;
     }
@@ -435,8 +439,11 @@ fn verify(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8], vault_len:
 }
 
 fn verify_chunks(d: &mut [u8], header_len: usize, pk: &[u8; PK_LEN], max_stages: u8, context: &[u8]) -> ProgramResult {
+    verify_suite::<false>(d, header_len, pk, max_stages, context)
+}
+
+fn verify_suite<const FAST: bool>(d: &mut [u8], header_len: usize, pk: &[u8; PK_LEN], max_stages: u8, context: &[u8]) -> ProgramResult {
     let (header, sig) = d.split_at_mut(header_len);
-    let sig: &[u8; SIG_LEN] = (&*sig).try_into().map_err(|_| SustError::WrongAccountType)?;
 
     let mut st = State::new();
     st.stage = header[S_STAGE];
@@ -449,18 +456,26 @@ fn verify_chunks(d: &mut [u8], header_len: usize, pk: &[u8; PK_LEN], max_stages:
     let prefix = sust_slh::pure_header(context.len() as u8);
     let m_prime: [&[u8]; 4] = [&prefix, context, &message, &[]];
 
-    for _ in 0..max_stages {
-        if !st.step::<Syscall>(pk, sig, &m_prime) {
-            break;
+    let (stages, accepted) = if FAST {
+        let sig = (&*sig).try_into().map_err(|_| SustError::WrongAccountType)?;
+        for _ in 0..max_stages {
+            if !st.step_fast::<Syscall>(pk, sig, &m_prime) { break; }
         }
-    }
+        (sust_slh::FAST_STAGES, st.accepted_fast(pk))
+    } else {
+        let sig = (&*sig).try_into().map_err(|_| SustError::WrongAccountType)?;
+        for _ in 0..max_stages {
+            if !st.step::<Syscall>(pk, sig, &m_prime) { break; }
+        }
+        (STAGES, st.accepted(pk))
+    };
 
     header[S_STAGE] = st.stage;
     header[S_NODE..S_NODE + 16].copy_from_slice(&st.node);
     header[S_IDX_TREE..S_IDX_TREE + 8].copy_from_slice(&st.idx_tree.to_le_bytes());
     header[S_IDX_LEAF..S_IDX_LEAF + 2].copy_from_slice(&st.idx_leaf.to_le_bytes());
-    if st.stage >= STAGES {
-        header[S_STATUS] = if st.accepted(pk) { STATUS_VERIFIED } else { STATUS_FAILED };
+    if st.stage >= stages {
+        header[S_STATUS] = if accepted { STATUS_VERIFIED } else { STATUS_FAILED };
         msg!("sust: verification finished, status {}", header[S_STATUS]);
     }
     Ok(())

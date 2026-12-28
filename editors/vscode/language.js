@@ -23,6 +23,8 @@ function span(text, index, width) {
 }
 
 const types = ['u64', 'bool', 'address'];
+const parameterTypes = [...types, 'signer', 'treasury_pda', 'pda', 'token_account',
+  'token2022_account', 'associated_token', 'associated_token2022'];
 const docs = new Map(Object.entries({
   vault: 'Declares the single vault in this file.',
   state: 'Persistent vault fields, initially zero. Read or write them using self.field.',
@@ -37,6 +39,13 @@ const docs = new Map(Object.entries({
   u64: 'Unsigned 64-bit integer. Arithmetic is checked.',
   bool: 'Boolean value: true or false.',
   address: '32-byte Solana address.',
+  signer: 'Address that must sign the Execute transaction.',
+  treasury_pda: 'The authenticated treasury PDA of this vault.',
+  pda: 'pda(seed) — Canonical program address derived from "sust" and an address or signer parameter.',
+  token_account: 'token_account(mint, owner) — Classic SPL token account. Both constraints are optional.',
+  token2022_account: 'token2022_account(mint, decimals, owner) — Base Token-2022 account. Owner is optional.',
+  associated_token: 'associated_token(mint, owner) — Canonical classic SPL associated token account.',
+  associated_token2022: 'associated_token2022(mint, decimals, owner) — Canonical Token-2022 ATA, base or ImmutableOwner.',
   true: 'Boolean literal: true.',
   false: 'Boolean literal: false.',
   transfer: 'transfer(to: address, amount: u64) — Send lamports from the treasury.',
@@ -116,7 +125,7 @@ function complete(text, pos) {
     for (const label of words) items.push({ label, kind, detail: docs.get(label) });
   }
   if (at.field) items.push(...ctx.fields.values());
-  else if (at.before.endsWith(':')) add(types, 7);
+  else if (at.before.endsWith(':')) add(ctx.parameters ? parameterTypes : types, 7);
   else if (!ctx.depth) add(['vault'], 14);
   else if (ctx.depth === 1) {
     if (/\bguarded$/.test(at.before)) add(['fn'], 14);

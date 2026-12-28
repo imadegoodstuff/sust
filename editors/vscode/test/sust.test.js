@@ -17,7 +17,10 @@ test('completions respect comments, function and nested block scope', () => {
   const body = vault + 'guarded fn f(old: bool) {} guarded fn pay(to: address) { let n = MAX ';
   assert.deepEqual(labels('va'), ['vault']);
   assert.deepEqual(labels(vault + 'guarded '), ['fn']);
-  assert.deepEqual(labels(vault + 'guarded fn f(x: '), ['u64', 'bool', 'address']);
+  assert.deepEqual(labels(vault + 'guarded fn f(x: '), ['u64', 'bool', 'address',
+    'signer', 'treasury_pda', 'pda', 'token_account', 'token2022_account', 'associated_token', 'associated_token2022']);
+  assert.deepEqual(labels('vault V { state { x: '), ['u64', 'bool', 'address']);
+  assert.deepEqual(labels(vault + 'guarded fn f(x: associated_'), ['associated_token', 'associated_token2022']);
   assert.deepEqual(labels(body + 'self.'), ['count', 'key']);
   assert.deepEqual(labels(body + '// self.'), []);
   const locals = labels(body + 'if true { let x = n } ');

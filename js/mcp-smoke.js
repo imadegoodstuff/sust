@@ -96,6 +96,15 @@ if (mode === "http") {
   const pk = "11".repeat(32);
   const v = await call("sust_vault_address", { programId, publicKey: pk });
   assert(v.vault && v.treasury, "addresses");
+  const associated = await call("sust_compile", { source: examples["associated.sust"] });
+  const payment = { idl: associated.idl, function: "pay", args: { owner: someone(), mint: someone(), amount: "50" } };
+  const prepared = await call("sust_call_message", { programId, vault: v.vault, nonce: "0", ...payment });
+  assert(prepared.callHex.length === 2 * (1 + 6 * 32 + 8), "derived PDA, treasury and two ATAs");
+  const tokenPlan = await call("sust_build_call", { programId, publicKey: pk, authority: someone(),
+    ...payment, signature: "00".repeat(7856) });
+  const metas = tokenPlan.transactions.at(-1).instructions.at(-1).keys;
+  assert(metas.some(k => k.isSigner && k.pubkey === payment.args.owner), "owner signature required");
+  assert(metas.some(k => k.pubkey === "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"), "Token-2022 program");
   const m = await call("sust_call_message", { programId, vault: v.vault, nonce: "0", ...callOf });
   assert(m.messageHex.length === 64 && m.callHex.length === 2 * (1 + 32 + 8), "message");
   // The same call given as source instead of idl must be the same bytes.

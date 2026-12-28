@@ -1,0 +1,28 @@
+{
+  "environment": "Disposable Solana 4.1.2 local validators, no public deployment",
+  "reproduction": "bash scripts/benchmark-v2.sh",
+  "runtime": {
+    "fixture": "restricted.sust",
+    "genesisHash": "9qJHXGvh7eJo1Byn3B6Lcp5o8spbjE9TEzFTZVKroBQH",
+    "programId": "4DSkQXj3SzXmzEdhtn62xvYF3P7S92G7vKHm1vJGdoNL",
+    "sha256": "2e8dfa2fc319c35e2015035ca01c51f5a838cdd005b296f41d66e1d54f9e1f54",
+    "checks": ["deployed bytes", "V1 refusal", "concurrency limit", "expiry", "rent recipient", "hybrid payment", "stale nonce", "early finalize refusal", "cancel", "rotation", "old authority refusal", "delayed recovery", "single finalize"],
+    "payFinalTransactionCu": 445368,
+    "nonce": 7,
+    "keyVersion": 2
+  },
+  "suiteMigration": {
+    "family": "SLH-DSA-SHA2",
+    "operator": ["128s", "128f", "128s"],
+    "recovery": "128f",
+    "hybrid": true,
+    "fastConfigureTransactions": 20,
+    "fastVerificationStages": [7, 8, 8]
+  },
+  "associatedAccounts": [
+    {"fixture": "constrained.sust", "program": "SPL Token", "accountBytes": 165, "transferred": 750000, "sourceAfter": 1250000, "destinationAfter": 750000},
+    {"fixture": "associated.sust", "program": "Token-2022", "accountBytes": 170, "extension": "ImmutableOwner", "transferred": 750000, "sourceAfter": 1250000, "destinationAfter": 750000}
+  ],
+  "separateRestrictedV1Trace": "/restricted-trace.json",
+  "scope": "Local execution samples only. Fresh genesis hashes, program IDs, binaries and CU can differ. The trace is not a proof of compiler equivalence."
+}

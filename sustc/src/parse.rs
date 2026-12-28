@@ -6,9 +6,11 @@
 //!          | "state" "{" (IDENT ":" type ","?)* "}"
 //!          | "guarded" "fn" IDENT "(" (IDENT ":" param_type),* ")" block
 //! type    := "u64" | "bool" | "address"
-//! param_type := type | "signer" | "treasury_pda"
+//! param_type := type | "signer" | "treasury_pda" | "pda" "(" IDENT ")"
 //!          | "token_account" ("(" IDENT ("," IDENT)? ")")?
 //!          | "token2022_account" "(" IDENT "," INT ("," IDENT)? ")"
+//!          | "associated_token" "(" IDENT "," IDENT ")"
+//!          | "associated_token2022" "(" IDENT "," INT "," IDENT ")"
 //! block   := "{" stmt* "}"
 //! stmt    := "let" IDENT (":" type)? "=" expr
 //!          | "self" "." IDENT "=" expr
@@ -96,8 +98,10 @@ pub struct Param {
 pub enum Constraint {
     Signer,
     TreasuryPda,
+    Pda { seed: String },
     Token { mint: Option<String>, owner: Option<String> },
     Token2022 { mint: String, decimals: u8, owner: Option<String> },
+    AssociatedToken { mint: String, decimals: Option<u8>, owner: String },
 }
 
 impl Constraint {
@@ -105,15 +109,30 @@ impl Constraint {
         match self {
             Self::Signer => "signer",
             Self::TreasuryPda => "treasury_pda",
+            Self::Pda { .. } => "pda",
             Self::Token { .. } => "token_account",
             Self::Token2022 { .. } => "token2022_account",
+            Self::AssociatedToken { decimals: None, .. } => "associated_token",
+            Self::AssociatedToken { decimals: Some(_), .. } => "associated_token2022",
+        }
+    }
+
+    pub fn is_token(&self) -> bool {
+        matches!(self, Self::Token { .. } | Self::Token2022 { .. } | Self::AssociatedToken { .. })
+    }
+
+    pub fn decimals(&self) -> Option<u8> {
+        match self {
+            Self::Token2022 { decimals, .. } => Some(*decimals),
+            Self::AssociatedToken { decimals, .. } => *decimals,
+            _ => None,
         }
     }
 
     pub fn mint(&self) -> Option<&str> {
         match self {
             Self::Token { mint, .. } => mint.as_deref(),
-            Self::Token2022 { mint, .. } => Some(mint),
+            Self::Token2022 { mint, .. } | Self::AssociatedToken { mint, .. } => Some(mint),
             _ => None,
         }
     }
@@ -121,14 +140,18 @@ impl Constraint {
     pub fn owner(&self) -> Option<&str> {
         match self {
             Self::Token { owner, .. } | Self::Token2022 { owner, .. } => owner.as_deref(),
+            Self::AssociatedToken { owner, .. } => Some(owner),
             _ => None,
         }
     }
 
     pub fn spelling(&self) -> String {
+        if let Self::Pda { seed } = self {
+            return format!("pda({seed})");
+        }
         let Some(mint) = self.mint() else { return self.name().into() };
         let mut args = mint.to_string();
-        if let Self::Token2022 { decimals, .. } = self {
+        if let Some(decimals) = self.decimals() {
             args.push_str(&format!(", {decimals}"));
         }
         if let Some(owner) = self.owner() {
@@ -343,10 +366,18 @@ impl Parser {
             Constraint::Signer
         } else if self.eat_word("treasury_pda") {
             Constraint::TreasuryPda
-        } else if self.is_word("token_account") || self.is_word("token2022_account") {
-            let is_2022 = self.is_word("token2022_account");
+        } else if self.eat_word("pda") {
+            self.expect_sym("(")?;
+            let seed = self.name("a seed parameter")?;
+            self.expect_sym(")")?;
+            Constraint::Pda { seed }
+        } else if self.is_word("token_account") || self.is_word("token2022_account")
+            || self.is_word("associated_token") || self.is_word("associated_token2022")
+        {
+            let associated = self.is_word("associated_token") || self.is_word("associated_token2022");
+            let is_2022 = self.is_word("token2022_account") || self.is_word("associated_token2022");
             self.at += 1;
-            if !is_2022 && !self.is_sym("(") {
+            if !associated && !is_2022 && !self.is_sym("(") {
                 Constraint::Token { mint: None, owner: None }
             } else {
                 self.expect_sym("(")?;
@@ -361,11 +392,18 @@ impl Parser {
                 } else {
                     None
                 };
-                let owner = if self.eat_sym(",") { Some(self.name("an owner parameter")?) } else { None };
-                self.expect_sym(")")?;
-                match decimals {
-                    Some(decimals) => Constraint::Token2022 { mint, decimals, owner },
-                    None => Constraint::Token { mint: Some(mint), owner },
+                if associated {
+                    self.expect_sym(",")?;
+                    let owner = self.name("an owner parameter")?;
+                    self.expect_sym(")")?;
+                    Constraint::AssociatedToken { mint, decimals, owner }
+                } else {
+                    let owner = if self.eat_sym(",") { Some(self.name("an owner parameter")?) } else { None };
+                    self.expect_sym(")")?;
+                    match decimals {
+                        Some(decimals) => Constraint::Token2022 { mint, decimals, owner },
+                        None => Constraint::Token { mint: Some(mint), owner },
+                    }
                 }
             }
         } else {

@@ -2,6 +2,7 @@
 //! The deployment must pin the genesis hash obtained from the target cluster.
 //! Account offsets for user state are unchanged; the policy follows user state.
 use super::*;
+use sust_slh::{FAST_SIG_LEN, FAST_STAGES};
 
 pub const DOMAIN_V2: &[u8] = b"SUST-V2/call";
 pub const CONTEXT: &[u8] = b"sust-v2";
@@ -10,6 +11,12 @@ pub const MIN_DELAY: u64 = 150;
 pub const MAX_DELAY: u64 = 10_000_000;
 const VAULT: u8 = 3;
 const SESSION: u8 = 4;
+const FAST_SESSION: u8 = 5;
+// Legacy 0/1 values are unchanged. Never use the signature itself to pick a verifier.
+const HYBRID: u8 = 1;
+const OP_FAST: u8 = 2;
+const RECOVERY_FAST: u8 = 4;
+const POLICY_MASK: u8 = HYBRID | OP_FAST | RECOVERY_FAST;
 pub const TRAILER: usize = 248;
 const VERSION: usize = 32;
 const OPERATOR: usize = 40;
@@ -26,6 +33,7 @@ const NORMAL: u8 = 0;
 const ROTATE: u8 = 1;
 const CANCEL: u8 = 2;
 const PROPOSE: u8 = 3;
+const MIGRATE: u8 = 4;
 
 fn put(d: &mut [u8], off: usize, n: u64) {
     d[off..off + 8].copy_from_slice(&n.to_le_bytes());
@@ -41,8 +49,23 @@ fn expiry_ok(now: u64, end: u64) -> bool {
     end > now && end - now <= TTL
 }
 
-fn algorithm(hybrid: u8, purpose: u8) -> u8 {
-    if purpose == PROPOSE { 3 } else { 1 + hybrid }
+fn algorithm(policy: u8, purpose: u8) -> u8 {
+    if purpose == PROPOSE {
+        if policy & RECOVERY_FAST != 0 { 6 } else { 3 }
+    } else {
+        let base = if policy & OP_FAST != 0 { 4 } else { 1 };
+        base + (policy & HYBRID)
+    }
+}
+
+fn session_kind(id: &Pubkey, session: &AccountInfo) -> Result<bool, ProgramError> {
+    if session.owner != id { return Err(SustError::WrongOwner.into()); }
+    let d = session.try_borrow_data()?;
+    match d.first() {
+        Some(&SESSION) if d.len() == HEADER + SIG_LEN => Ok(false),
+        Some(&FAST_SESSION) if d.len() == HEADER + SIG_LEN || d.len() == HEADER + FAST_SIG_LEN => Ok(true),
+        _ => Err(SustError::WrongAccountType.into()),
+    }
 }
 
 pub struct Domain<'a> {
@@ -76,6 +99,7 @@ impl Deployment<'_> {
     fn vault(&self, vault: &AccountInfo) -> ProgramResult {
         require_ours(self.id, vault, VAULT, self.state_end + TRAILER)?;
         let data = vault.try_borrow_data()?;
+        if data[V_HYBRID] & !POLICY_MASK != 0 { return Err(SustError::BadConfig.into()); }
         if &data[self.state_end..self.state_end + 32] != self.genesis {
             return Err(SustError::WrongDomain.into());
         }
@@ -88,7 +112,8 @@ impl Deployment<'_> {
         if config.len() != 169 || system.key != &system_program::ID {
             return Err(SustError::BadInstruction.into());
         }
-        let hybrid = config[32];
+        let policy = config[32];
+        if policy & !POLICY_MASK != 0 { return Err(SustError::BadConfig.into()); }
         let operator = rd_key(config, 65);
         let recovery = rd_key(config, 97);
         let recovery_pq = &config[129..161];
@@ -98,7 +123,7 @@ impl Deployment<'_> {
         {
             return Err(SustError::BadConfig.into());
         }
-        valid_keys(hybrid, &config[..32], operator, rd_key(config, 33), recovery, recovery_pq)?;
+        valid_keys(policy & HYBRID, &config[..32], operator, rd_key(config, 33), recovery, recovery_pq)?;
         let digest = hashv(&[self.genesis, config]).to_bytes();
         let (expected, bump) = Pubkey::find_program_address(&[b"vault-v2", &digest], self.id);
         if expected != *vault.key { return Err(SustError::WrongAddress.into()); }
@@ -111,7 +136,7 @@ impl Deployment<'_> {
             &[&[b"vault-v2", &digest, &[bump]]],
         )?;
         let mut d = vault.try_borrow_mut_data()?;
-        d[..4].copy_from_slice(&[VAULT, bump, treasury_bump, hybrid]);
+        d[..4].copy_from_slice(&[VAULT, bump, treasury_bump, policy]);
         d[V_PQ_PK..V_ED_PK].copy_from_slice(&config[..32]);
         d[V_ED_PK..V_NONCE].copy_from_slice(&config[33..65]);
         let t = &mut d[self.state_end..];
@@ -124,7 +149,7 @@ impl Deployment<'_> {
 
     fn open(&self, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
         let [authority, session, vault, system] = accounts else { return Err(SustError::BadInstruction.into()) };
-        if data.len() != 41 || data[0] > PROPOSE || system.key != &system_program::ID {
+        if data.len() != 41 || data[0] > MIGRATE || system.key != &system_program::ID {
             return Err(SustError::BadInstruction.into());
         }
         require_signer(authority)?;
@@ -147,14 +172,18 @@ impl Deployment<'_> {
         let seeds: [&[u8]; 3] = [b"session", vault.key.as_ref(), authority.key.as_ref()];
         let (expected, bump) = Pubkey::find_program_address(&seeds, self.id);
         if expected != *session.key { return Err(SustError::WrongAddress.into()); }
+        // A 128f session exceeds Solana's 10 KiB growth limit. Fund the final
+        // allocation now, then resize by 9,232 bytes during a later upload.
+        let fast = domain.algorithm >= 4;
+        let rent_size = HEADER + if fast { FAST_SIG_LEN } else { SIG_LEN };
         let size = HEADER + SIG_LEN;
         invoke_signed(
-            &system_instruction::create_account(authority.key, session.key, Rent::get()?.minimum_balance(size), size as u64, self.id),
+            &system_instruction::create_account(authority.key, session.key, Rent::get()?.minimum_balance(rent_size), size as u64, self.id),
             &[authority.clone(), session.clone(), system.clone()],
             &[&[seeds[0], seeds[1], seeds[2], &[bump]]],
         )?;
         let mut d = session.try_borrow_mut_data()?;
-        d[..4].copy_from_slice(&[SESSION, STATUS_FILLING, bump, 0]);
+        d[..4].copy_from_slice(&[if fast { FAST_SESSION } else { SESSION }, STATUS_FILLING, bump, 0]);
         d[S_AUTHORITY..S_VAULT].copy_from_slice(authority.key.as_ref());
         d[S_VAULT..S_NONCE].copy_from_slice(vault.key.as_ref());
         put(&mut d, S_NONCE, domain.nonce);
@@ -166,13 +195,24 @@ impl Deployment<'_> {
         Ok(())
     }
 
-    fn active(&self, authority: &AccountInfo, session: &AccountInfo) -> ProgramResult {
+    fn active(&self, authority: &AccountInfo, session: &AccountInfo) -> Result<bool, ProgramError> {
         require_signer(authority)?;
-        require_ours(self.id, session, SESSION, HEADER + SIG_LEN)?;
+        let fast = session_kind(self.id, session)?;
         let d = session.try_borrow_data()?;
         if rd_key(&d, S_AUTHORITY) != *authority.key { return Err(SustError::WrongAuthority.into()); }
         if Clock::get()?.slot >= rd_u64(&d, EXPIRY) { return Err(SustError::SessionExpired.into()); }
-        Ok(())
+        Ok(fast)
+    }
+
+    fn write(&self, authority: &AccountInfo, session: &AccountInfo, data: &[u8]) -> ProgramResult {
+        let fast = self.active(authority, session)?;
+        if data.len() < 3 { return Err(SustError::BadInstruction.into()); }
+        let length = if fast { FAST_SIG_LEN } else { SIG_LEN };
+        let end = usize::from(rd_u16(data, 0)) + data.len() - 2;
+        if fast && end > SIG_LEN && session.data_len() == HEADER + SIG_LEN {
+            session.resize(HEADER + FAST_SIG_LEN)?;
+        }
+        append_signature(&mut session.try_borrow_mut_data()?, HEADER, length, data)
     }
 
     fn current(&self, s: &[u8], v: &[u8], vault: &Pubkey) -> ProgramResult {
@@ -180,23 +220,31 @@ impl Deployment<'_> {
         if rd_key(s, S_VAULT) != *vault { return Err(SustError::WrongVault.into()); }
         if rd_u64(s, KEY_VERSION) != rd_u64(t, VERSION) { return Err(SustError::StaleKey.into()); }
         if rd_u64(s, S_NONCE) != rd_u64(v, V_NONCE) { return Err(SustError::StaleNonce.into()); }
+        if (algorithm(v[V_HYBRID], s[PURPOSE]) >= 4) != (s[S_TAG] == FAST_SESSION) {
+            return Err(SustError::WrongDomain.into());
+        }
         require_role(t, &rd_key(s, S_AUTHORITY), s[PURPOSE])
     }
 
     fn verify(&self, accounts: &[AccountInfo], data: &[u8]) -> ProgramResult {
         let ([authority, session, vault], [steps]) = (accounts, data) else { return Err(SustError::BadInstruction.into()) };
-        if *steps == 0 || *steps > STAGES { return Err(SustError::BadInstruction.into()); }
-        self.active(authority, session)?;
+        let fast = self.active(authority, session)?;
+        let (stages, length) = if fast { (FAST_STAGES, FAST_SIG_LEN) } else { (STAGES, SIG_LEN) };
+        if *steps == 0 || *steps > stages { return Err(SustError::BadInstruction.into()); }
         self.vault(vault)?;
         let mut d = session.try_borrow_mut_data()?;
         let v = vault.try_borrow_data()?;
         self.current(&d, &v, vault.key)?;
-        if d[S_STATUS] != STATUS_VERIFYING || d[S_STAGE] >= STAGES || rd_u16(&d, S_WRITTEN) as usize != SIG_LEN {
+        if d[S_STATUS] != STATUS_VERIFYING || d[S_STAGE] >= stages || rd_u16(&d, S_WRITTEN) as usize != length {
             return Err(SustError::WrongStatus.into());
         }
         let off = if d[PURPOSE] == PROPOSE { self.state_end + RECOVERY_PQ } else { V_PQ_PK };
         let pk = v[off..off + 32].try_into().map_err(|_| SustError::BadConfig)?;
-        verify_chunks(&mut d, HEADER, pk, *steps, CONTEXT)
+        if fast {
+            verify_suite::<true>(&mut d, HEADER, pk, *steps, CONTEXT)
+        } else {
+            verify_chunks(&mut d, HEADER, pk, *steps, CONTEXT)
+        }
     }
 
     fn execute(&self, accounts: &[AccountInfo], data: &[u8], program: &Program) -> ProgramResult {
@@ -212,7 +260,7 @@ impl Deployment<'_> {
         if s[PURPOSE] != purpose || s[S_CALL_HASH..S_MESSAGE] != call_hash(payload) {
             return Err(SustError::WrongCall.into());
         }
-        if purpose != PROPOSE && v[V_HYBRID] == 1 {
+        if purpose != PROPOSE && v[V_HYBRID] & HYBRID != 0 {
             let ed = rd_key(&v, V_ED_PK);
             if *authority.key != ed && !rest.iter().any(|a| a.is_signer && *a.key == ed) {
                 return Err(SustError::HybridSignerMissing.into());
@@ -264,16 +312,30 @@ fn install(v: &mut [u8], state_end: usize, keys: &[u8]) -> ProgramResult {
 }
 
 fn update_keys(v: &mut [u8], state_end: usize, purpose: u8, keys: &[u8], now: u64) -> ProgramResult {
-    let hybrid = v[V_HYBRID];
+    let policy = v[V_HYBRID];
+    let hybrid = policy & HYBRID;
+    let keys = if purpose == MIGRATE {
+        // The existing suite signs the next suite identifier and fresh keys.
+        // Neither the hybrid requirement nor recovery authority may change.
+        if keys.len() != 97 || keys[0] > 1 || keys[0] == ((policy & OP_FAST) >> 1)
+            || keys[1..33] == v[V_PQ_PK..V_ED_PK]
+        { return Err(SustError::BadConfig.into()); }
+        &keys[1..]
+    } else { keys };
     let t = &mut v[state_end..];
     if purpose == CANCEL && keys.is_empty() {
         if rd_u64(t, PENDING) == 0 { return Err(SustError::RecoveryNotReady.into()); }
         t[PENDING..RECOVERY_PQ].fill(0);
         return Ok(());
     }
-    if !matches!(purpose, ROTATE | PROPOSE) || keys.len() != 96 { return Err(SustError::BadInstruction.into()); }
+    if !matches!(purpose, ROTATE | PROPOSE | MIGRATE) || keys.len() != 96 { return Err(SustError::BadInstruction.into()); }
     if rd_u64(t, PENDING) != 0 { return Err(SustError::RecoveryPending.into()); }
     valid_keys(hybrid, &keys[..32], rd_key(keys, 32), rd_key(keys, 64), rd_key(t, RECOVERY), &t[RECOVERY_PQ..])?;
+    if purpose == MIGRATE {
+        install(v, state_end, keys)?;
+        v[V_HYBRID] = policy ^ OP_FAST;
+        return Ok(());
+    }
     if purpose == ROTATE { return install(v, state_end, keys); }
     let until = now.checked_add(rd_u64(t, DELAY)).ok_or(SustError::Overflow)?;
     put(t, PENDING, until);
@@ -297,14 +359,11 @@ pub fn process(id: &Pubkey, accounts: &[AccountInfo], data: &[u8], program: &Pro
     match (tag, accounts) {
         (32, _) => dep.init(accounts, data),
         (33, _) => dep.open(accounts, data),
-        (34, [authority, session]) => {
-            dep.active(authority, session)?;
-            append_chunk(&mut session.try_borrow_mut_data()?, HEADER, data)
-        }
+        (34, [authority, session]) => dep.write(authority, session, data),
         (35, _) => dep.verify(accounts, data),
         (36, _) => dep.execute(accounts, data, program),
         (37 | 38, [refund, session]) if data.is_empty() => {
-            require_ours(id, session, SESSION, HEADER + SIG_LEN)?;
+            session_kind(id, session)?;
             let d = session.try_borrow_data()?;
             if rd_key(&d, S_AUTHORITY) != *refund.key || refund.key == session.key {
                 return Err(SustError::WrongAuthority.into());

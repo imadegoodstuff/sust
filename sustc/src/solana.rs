@@ -178,8 +178,11 @@ fn interface(p: &Program, address: &str, v2: bool) -> String {
                     let accounts = match c {
                         crate::parse::Constraint::Signer => "append as a signer",
                         crate::parse::Constraint::TreasuryPda => "must equal the fixed treasury PDA",
+                        crate::parse::Constraint::Pda { .. } => "canonical PDA of this program with seeds [sust, seed pubkey]; address check only",
                         crate::parse::Constraint::Token { .. } => "append account; transfers require writable accounts and SPL Token",
                         crate::parse::Constraint::Token2022 { .. } => "append account and mint, no extensions; transfers require writable token accounts and Token-2022 (TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb)",
+                        crate::parse::Constraint::AssociatedToken { decimals: None, .. } => "append canonical SPL Token ATA; transfers require writable accounts and SPL Token",
+                        crate::parse::Constraint::AssociatedToken { decimals: Some(_), .. } => "append canonical Token-2022 ATA (base or ImmutableOwner only) and extension-free mint; transfers require writable accounts and Token-2022",
                     };
                     format!(r#"{{"name": "{n}", "type": "pubkey", "docs": ["{}: {accounts}."]}}"#, c.spelling())
                 } else {

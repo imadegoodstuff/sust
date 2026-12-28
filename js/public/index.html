@@ -112,7 +112,7 @@
             <div class="file-select">
               <img src="/mark.svg" alt="" width="16" height="16">
               <select id="files" aria-label="Example source file">
-                <option>treasury.sust</option><option>restricted.sust</option><option>typed_vault.sust</option><option>vault.sust</option><option>allowance.sust</option><option>token_vault.sust</option><option>split.sust</option>
+                <option>treasury.sust</option><option>restricted.sust</option><option>associated.sust</option><option>constrained.sust</option><option>typed_vault.sust</option><option>vault.sust</option><option>allowance.sust</option><option>token_vault.sust</option><option>split.sust</option>
               </select>
               <svg><use href="#down"/></svg>
             </div>
@@ -170,7 +170,7 @@
         <a href="#tests"><strong data-k="tests.total.cases">—</strong>Signature test cases</a>
         <a href="#tests"><strong data-k="tests.total.differences">—</strong>Verifier differences</a>
         <a href="#checks"><strong data-k="passed">—</strong>Local validator checks</a>
-        <a href="#proofs"><strong>62</strong>Lean 4 theorems</a>
+        <a href="#proofs"><strong>63</strong>Lean 4 theorems</a>
       </div>
 
       <section id="language" class="block">
@@ -180,7 +180,7 @@
         <div class="features">
           <article><svg><use href="#shield"/></svg><h3>Guarded calls</h3><p>The signature binds the program, vault, nonce, function and arguments. A successful call consumes that nonce.</p><a href="#guarded">Call protocol <svg><use href="#arrow"/></svg></a></article>
           <article><svg><use href="#braces"/></svg><h3>Checked arithmetic</h3><p>Every number is a <code>u64</code>. Overflow, underflow, division by zero or a failed <code>require</code> rolls back the execution transaction.</p><a href="#try" data-file="allowance.sust">Try an allowance <svg><use href="#arrow"/></svg></a></article>
-          <article><svg><use href="#cube"/></svg><h3>Typed token accounts</h3><p>Bind a mint, treasury PDA and approver before a classic SPL or extension-free Token-2022 payment.</p><a href="#try" data-file="typed_vault.sust">Try a typed vault <svg><use href="#arrow"/></svg></a></article>
+          <article><svg><use href="#cube"/></svg><h3>Typed token accounts</h3><p>Bind a signer, profile PDA, mint and canonical token accounts before a payment.</p><a href="#try" data-file="associated.sust">Try Token-2022 <svg><use href="#arrow"/></svg></a></article>
         </div>
         <div class="reference">
           <details id="syntax">
@@ -212,7 +212,7 @@
               <dt>03 &nbsp; Verify</dt><dd>Run eight verification stages using <code>sol_sha256</code>, together or across transactions.</dd>
               <dt>04 &nbsp; Execute</dt><dd>Check the call hash, status, nonce and optional hybrid signer. Increment the nonce, run the function and return session rent on success.</dd>
             </dl>
-            <p>Build with <code>--genesis-hash</code> for V2. Each signature binds the cluster pin, algorithm, program, vault, key version, nonce, expiry and exact action. <a href="/docs#v2">V2 protocol &amp; recovery ↗</a></p>
+            <p>Build with <code>--genesis-hash</code> for V2. Migrate between SLH-DSA 128s and 128f under the current signing policy, keeping the vault and its state. <a href="/docs#v2">V2 protocol &amp; recovery ↗</a></p>
             <pre>sustc build examples/restricted.sust --verify --genesis-hash "$GENESIS"</pre>
           </details>
           <details id="compiler">
@@ -227,7 +227,7 @@
       <section id="tests" class="block">
         <div class="label">02 / Benchmarks</div>
         <h2>What a call costs.</h2>
-        <p class="lead">V2 hybrid payment: 448,067 CU for the final transaction in one local run. <a href="/docs#benchmark">Reproduce the V2 checks ↗</a></p>
+        <p class="lead">V2 hybrid payment: 445,368 CU for the final transaction in one local run. <a href="/docs#benchmark">Reproduce the V2 checks ↗</a></p>
         <p>The earlier V1 measurements below use <code>solana-test-validator</code> 4.1.2. Each bar shows one transaction against the 1,400,000 compute unit limit. Costs vary with the signature.</p>
         <div class="metrics">
           <div id="bars"></div>
@@ -254,7 +254,7 @@
         <div>
           <div class="label">03 / Formal verification</div>
           <h2>Checked in Lean 4.</h2>
-          <p class="lead">62 theorems cover the language model, payments, V2 authorization, recovery and checks on extracted compiler output. No <code>sorry</code> or added axioms.</p>
+          <p class="lead">63 theorems cover the language model, payments, V2 authorization, recovery and checks on extracted compiler output. <a href="/docs#verification">Replay a certified build ↗</a></p>
           <p>Run <code>sustc build vault.sust --verify</code> to validate a concrete Rust and IDL pair. The extractor, signature implementation, full compiler and sBPF binary are not formally proved.</p>
           <a href="/docs#verification">Verify a build <svg><use href="#arrow"/></svg></a>
         </div>
@@ -355,7 +355,7 @@ bash scripts/lean-audit.sh</pre>
       <details id="limits">
         <summary>Developer preview · Scope &amp; limitations</summary>
         <p>Unaudited. No mainnet deployment by this project. The displayed measurements are local, not public network results. An upgrade authority can replace a deployed program.</p>
-        <p>Sust supports System transfers, classic SPL Token and extension-free Token-2022 <code>TransferChecked</code>. No arbitrary CPI, loops or helper functions. <a href="#try" data-file="typed_vault.sust">Try typed accounts ↗</a></p>
+        <p>Sust supports System transfers, classic SPL Token and constrained Token-2022 <code>TransferChecked</code>, including canonical ATAs with ImmutableOwner. No arbitrary CPI, loops or helper functions. <a href="#try" data-file="constrained.sust">Try typed accounts ↗</a></p>
         <p>V1 messages do not bind a cluster. V2 pins a genesis hash at build time. Verify the target before deployment and never reuse a pinned binary on another cluster. The proof model assumes correct signature verification.</p>
       </details>
       <footer>

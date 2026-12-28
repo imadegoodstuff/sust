@@ -120,7 +120,7 @@ const callArgs = {
     .describe("arguments by parameter name: u64 as a decimal string, bool as true/false, address as base58"),
 };
 /** MCP arguments to the SDK's: u64 may arrive as a string or a number. */
-function encode(idl, fn, args = {}) {
+function encode(idl, fn, args = {}, program, vault) {
   const f = idl.functions.find((x) => x.name === fn);
   const fixed = { ...args };
   for (const p of f?.params ?? []) {
@@ -131,7 +131,7 @@ function encode(idl, fn, args = {}) {
     }
     if (p.type === "address" && typeof v === "string") fixed[p.name] = pubkey(v, `'${p.name}'`);
   }
-  return sust.encodeCall(idl, fn, fixed);
+  return sust.encodeCall(idl, fn, sust.resolveAccounts(program, vault, idl, fn, fixed));
 }
 
 const vaultArgs = {
@@ -201,14 +201,14 @@ function buildServer(authorization) {
       language: {
         file: "one `vault Name { ... }` per .sust file",
         members: "const NAME: type = expr | state { field: type, ... } | guarded fn name(param: type, ...) { ... }",
-        types: "u64, bool, address. Parameters also support signer, treasury_pda, token_account(mint, owner) and token2022_account(mint, decimals, owner).",
+        types: "u64, bool, address. Parameters also support signer, treasury_pda, pda(seed), token_account(mint, owner), token2022_account(mint, decimals, owner), associated_token(mint, owner) and associated_token2022(mint, decimals, owner). Call builders derive PDAs and ATAs.",
         statements:
           "let x = expr | self.field = expr | require expr | if expr { } else { } | transfer(to, lamports) | transfer_token(from, to, amount)",
         expressions:
           "+ - * / % (checked: overflow and division by zero stop the call), == != < <= > >=, && || !, now(), balance(), token_balance(account), self.field",
         tokens:
-          "transfer_token uses classic SPL or typed Token-2022 TransferChecked. Token-2022 requires matching mint, decimals and extension-free base layouts. See typed_vault.sust.",
-        notIncluded: "loops, user-defined function calls, arbitrary CPI or token extensions",
+          "transfer_token uses classic SPL or typed Token-2022 TransferChecked. Token-2022 requires matching mint, decimals and base layouts except ImmutableOwner on canonical ATAs. See associated.sust and constrained.sust.",
+        notIncluded: "loops, user-defined function calls, arbitrary CPI, transfer fees or hooks",
       },
       signature: "SLH-DSA-SHA2-128s (FIPS 205), pure mode, context 'sust-v1'",
       v2: "Hosted transaction builders use V1. For domain separation use sustc build --genesis-hash and js/v2.js locally. Never send private keys. See https://sustlanguage.com/docs#v2",
@@ -308,7 +308,7 @@ function buildServer(authorization) {
       ...callArgs,
     },
     async (a) => {
-      const call = encode(await interfaceOf(a), a.function, a.args);
+      const call = encode(await interfaceOf(a), a.function, a.args, pubkey(a.programId, "programId"), pubkey(a.vault, "vault"));
       const hash = sust.callHash(call.data);
       return {
         callHex: call.data.toString("hex"),
@@ -348,7 +348,7 @@ function buildServer(authorization) {
     async (a) => {
       const v = vaultOf(a);
       const authority = pubkey(a.authority, "authority");
-      const call = encode(await interfaceOf(a), a.function, a.args);
+      const call = encode(await interfaceOf(a), a.function, a.args, v.program, v.vault);
       const signature = hexBytes(a.signature, "signature", sust.SIG_LEN);
       const session = sust.sessionAddress(v.program, v.vault, authority);
       const edSigner = v.hybrid ? new PublicKey(v.ed) : null;

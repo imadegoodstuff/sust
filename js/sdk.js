@@ -161,6 +161,34 @@ function findFunction(idl, name) {
   return fn;
 }
 
+/** Derive addresses from the signed IDL arguments before opening a session.
+ * Solana still validates each actual account's owner, data and privileges. */
+export function resolveAccounts(programId, vault, idl, name, args = {}) {
+  const params = findFunction(idl, name).params;
+  const result = { ...args };
+  const read = key => {
+    if (!Object.hasOwn(result, key) || result[key] == null) throw new Error(`${name}: missing address '${key}'`);
+    return new PublicKey(result[key]);
+  };
+  const bind = (p, expected) => {
+    if (Object.hasOwn(result, p.name) && !read(p.name).equals(expected)) {
+      throw new Error(`${name}: '${p.name}' does not match ${p.constraint}`);
+    }
+    Object.defineProperty(result, p.name, { value: expected, enumerable: true, configurable: true });
+  };
+  for (const p of params) {
+    if (p.constraint === "treasury_pda") bind(p, treasuryAddress(programId, vault));
+    if (p.constraint === "pda") bind(p, sustPda(programId, read(p.seed)));
+  }
+  for (const p of params) {
+    if (p.constraint === "associated_token" || p.constraint === "associated_token2022") {
+      const token = p.constraint === "associated_token" ? TOKEN_PROGRAM : TOKEN_2022_PROGRAM;
+      bind(p, associatedTokenAddress(read(p.owner), read(p.mint), token));
+    }
+  }
+  return result;
+}
+
 /**
  * Encode a call of a guarded fn: selector (1 byte), then each argument
  * (u64: 8 bytes little-endian; bool: 1 byte; address: 32 bytes).
@@ -194,7 +222,7 @@ export function encodeCall(idl, name, args = {}) {
   }
   const call = { data: Buffer.concat(parts), addresses, tokens: idl.tokens === true };
   if (requiredSigners.length) call.requiredSigners = requiredSigners;
-  if (fn.params.some(p => p.constraint === "token2022_account")) call.token2022 = true;
+  if (fn.params.some(p => ["token2022_account", "associated_token2022"].includes(p.constraint))) call.token2022 = true;
   return call;
 }
 
@@ -410,7 +438,7 @@ export async function sendCall(connection, authority, { programId, idl, keys, fn
   if (!info) throw new Error(`vault ${vault.toBase58()} does not exist: create it first (initVaultIx)`);
   const state = decodeConfiguredVault(programId, expected, info, idl);
 
-  const call = encodeCall(idl, fn, args);
+  const call = encodeCall(idl, fn, resolveAccounts(programId, vault, idl, fn, args));
   const executeSigners = executionSigners(call, authority, hybridSigner, accountSigners);
   const message = callMessage(programId, vault, state.nonce, callHash(call.data));
   const signature = keys.sign ? Buffer.from(await keys.sign(Buffer.from(message))) : signCall(keys.secretKey, message);
@@ -450,24 +478,29 @@ export async function sendCall(connection, authority, { programId, idl, keys, fn
 // ---------- SPL Token helpers ----------
 
 /** The associated token account of `owner` for `mint`. The owner may be a treasury. */
-export function associatedTokenAddress(owner, mint) {
+export function associatedTokenAddress(owner, mint, token = TOKEN_PROGRAM) {
+  if (!token.equals(TOKEN_PROGRAM) && !token.equals(TOKEN_2022_PROGRAM)) throw new Error("unsupported token program");
   return PublicKey.findProgramAddressSync(
-    [owner.toBuffer(), TOKEN_PROGRAM.toBuffer(), mint.toBuffer()],
+    [owner.toBuffer(), token.toBuffer(), mint.toBuffer()],
     ASSOCIATED_TOKEN_PROGRAM
   )[0];
 }
 
+export function sustPda(programId, seed) {
+  return PublicKey.findProgramAddressSync([Buffer.from("sust"), seed.toBuffer()], programId)[0];
+}
+
 /** Creates that account if it does not exist yet. */
-export function createAssociatedTokenIx(payer, owner, mint) {
+export function createAssociatedTokenIx(payer, owner, mint, token = TOKEN_PROGRAM) {
   return new TransactionInstruction({
     programId: ASSOCIATED_TOKEN_PROGRAM,
     keys: [
       key(payer, true, true),
-      key(associatedTokenAddress(owner, mint), false, true),
+      key(associatedTokenAddress(owner, mint, token), false, true),
       key(owner, false, false),
       key(mint, false, false),
       key(SystemProgram.programId, false, false),
-      key(TOKEN_PROGRAM, false, false),
+      key(token, false, false),
     ],
     data: Buffer.from([1]), // CreateIdempotent
   });

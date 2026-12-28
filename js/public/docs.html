@@ -156,7 +156,7 @@ cargo test -p sustc</pre></figure>
       <section id="guards">
         <div class="eyebrow">Language</div>
         <h2>Guarded calls</h2>
-        <p>Each function requires a valid SLH-DSA-SHA2-128s signature. The signed message binds the program, vault, nonce, function selector and arguments. Hybrid vaults also require an Ed25519 signer.</p>
+        <p>In V1 each function requires a valid SLH-DSA-SHA2-128s signature. The signed message binds the program, vault, nonce, function selector and arguments. Hybrid vaults also require an Ed25519 signer. For suite selection see <a href="#v2">V2</a>.</p>
         <ol>
           <li><strong>OpenSession</strong> records the call hash and current nonce.</li>
           <li><strong>Write</strong> uploads the 7,856-byte signature in order. It cannot fit in one 1,232-byte transaction.</li>
@@ -167,7 +167,7 @@ cargo test -p sustc</pre></figure>
       </section>
       <section id="v2">
         <div class="eyebrow">Language · explicit build target</div>
-        <h2>V2 &amp; recovery</h2>
+        <h2>V2, suite migration &amp; recovery</h2>
         <p>Obtain the full 32-byte genesis hash from a trusted cluster configuration. Match it against your RPC, then build a separate binary per cluster. A Solana program cannot discover the cluster genesis at runtime. Deploying the same pinned binary elsewhere would reuse its domain.</p>
         <figure><figcaption>Build and check the target</figcaption><pre>test "$(solana genesis-hash -u "$RPC")" = "$GENESIS" &amp;&amp; \
   sustc build examples/restricted.sust --verify --strict \
@@ -178,10 +178,21 @@ cargo test -p sustc</pre></figure>
         <dl>
           <dt>Sessions</dt><dd>One session per current role, valid for up to 1,200 slots. An operator can close their own session. After expiry anyone can clean it up, but rent returns only to the recorded authority.</dd>
           <dt>Rotation</dt><dd>The operator and current PQ key authorize new keys, with an Ed25519 cosigner for hybrid vaults. Rotation preserves the mode and increments the key version and nonce.</dd>
+          <dt>Suite migration</dt><dd>Choose SLH-DSA-SHA2-128s (7,856 bytes) or 128f (17,088 bytes, three verification batches) independently for the operator and recovery. Both are FIPS 205 parameter sets. Purpose 4 changes the operator suite and key, signed under the current policy. It preserves hybrid mode, recovery, treasury and state. Resolve pending recovery first.</dd>
           <dt>Recovery</dt><dd>Independent recovery and PQ keys propose a change. The operator can cancel a pending proposal. Anyone can finalize after the configured 150–10,000,000 slot delay. Finalization advances both counters.</dd>
         </dl>
         <h3>Typed accounts &amp; CPI</h3>
-        <p><a href="/?example=typed_vault.sust#try">Open typed_vault.sust</a> to see <code>signer</code>, <code>treasury_pda</code>, <code>token_account</code> and <code>token2022_account(mint, 6, treasury)</code>. Pass additional signers via <code>accountSigners</code> in the JS SDK. Token-2022 uses the fixed program and <code>TransferChecked</code>. Only base layouts are accepted: no hooks, fees or immutable-owner extensions.</p>
+        <p>Try <a href="/?example=constrained.sust#try">classic SPL</a> or <a href="/?example=associated.sust#try">Token-2022</a>. A <code>signer</code> can seed a <code>pda(owner)</code> under the current program with seeds <code>["sust", owner]</code>. The constraint checks its address; it does not create a profile or validate its data.</p>
+        <figure><figcaption>Account relationships · Token-2022</figcaption><pre>guarded fn pay(owner: signer, profile: pda(owner),
+               treasury: treasury_pda, mint: address,
+               src: associated_token2022(mint, 6, treasury),
+               dst: associated_token2022(mint, 6, owner),
+               amount: u64) {
+    require amount &gt; 0 &amp;&amp; amount &lt;= 1_000_000
+    transfer_token(src, dst, amount)
+}</pre></figure>
+        <p>The compiler rejects incompatible token programs, conflicting mint references or decimals, known self-transfers and non-treasury source owners. The SDK derives omitted PDAs and ATAs before signing. Supply extra signers via <code>accountSigners</code>. The program checks actual addresses, privileges and account data at execution.</p>
+        <p>Token-2022 uses a fixed program and <code>TransferChecked</code>. The mint must be extension-free. Only canonical ATAs can additionally carry <code>ImmutableOwner</code>. Ordinary <code>token2022_account</code> stays base-only. No fees, hooks or arbitrary CPI. <a href="https://github.com/imadegoodstuff/sust/blob/main/sustc/ACCOUNTS.md">Account reference ↗</a></p>
       </section>
       <section id="compiler">
         <div class="eyebrow">Developer tools</div>
@@ -260,12 +271,18 @@ sustc build examples/restricted.sust --strict --verify --out deploy
 node js/verify-restricted.js deploy</pre></figure>
         <p>The final command starts an isolated local validator, matches the loaded binary to the build and exercises the fixture’s payment, rejection and nonce behavior using temporary keys and test lamports. This is an execution test, separate from the proof.</p>
         <p><a href="/proofs/Artifact.lean">Artifact certificate</a> checks include layout, selector agreement, typed field accesses and the modeled body. <a href="/proofs/Effects.lean">Effect lemmas</a> cover modeled transfers. The extractor, full source-to-Rust equivalence, compiler backend, real signature verification and compiled machine code are not proved by this gate. Unsupported generated shapes fail the gate.</p>
+        <h3>Replay a certified build</h3>
+        <p>For <code>restricted.sust</code> V1, compare the bytes loaded on a fresh validator with the certificate, then compare eight confirmed calls against an independent model. Each step records the result, vault state, nonce and balances. Replaying checks the entire trace, including five rejected calls. This covers one scenario, not all programs or inputs.</p>
+        <figure><figcaption>From a matching checkout · fresh output paths</figcaption><pre>python3 -B tools/release/release.py create examples/restricted.sust /tmp/restricted-v1
+python3 -B tools/release/trace.py record /tmp/restricted-v1 /tmp/restricted.trace.json
+python3 -B tools/release/trace.py replay /tmp/restricted-v1 /tmp/restricted.trace.json</pre></figure>
+        <p><a href="/restricted-trace.json">Download the execution trace</a> · <a href="https://github.com/imadegoodstuff/sust/blob/main/tools/release/TRACE.md">Replay instructions ↗</a>. The trace is not a signed receipt. <a href="https://github.com/imadegoodstuff/sust/blob/main/js/RELEASE-SIGNATURES.md">Offline certificate signatures ↗</a> use ML-DSA-65, SLH-DSA-SHA2-128s or both, with a separately pinned trust policy.</p>
       </section>
       <section id="benchmark">
         <div class="eyebrow">Developer tools</div>
         <h2>Security benchmark</h2>
-        <p><a href="/security-v2.json">Recorded V2 run · JSON</a> · <a href="https://github.com/imadegoodstuff/sust/blob/main/scripts/benchmark-v2.sh">Reproduction script ↗</a></p>
-        <p>On a disposable Solana 4.1.2 validator, the deployed V2 bytes matched the build. The hybrid payment’s final transaction consumed 448,067 CU. The suite checked expired-session refunds, stale nonces, key rotation, cancellation and delayed recovery. A separate typed fixture moved 750,000 Token-2022 base units and preserved the total supply held by both accounts.</p>
+        <p><a href="/agility.json">Suite migration and ATA results · JSON</a> · <a href="https://github.com/imadegoodstuff/sust/blob/main/scripts/benchmark-v2.sh">Reproduction script ↗</a> · <a href="/security-v2.json">Earlier V2 baseline</a></p>
+        <p>On a disposable Solana 4.1.2 validator, an operator migrated from 128s to 128f and back. The separate V2 hybrid payment’s final transaction used 445,368 CU. Classic SPL and Token-2022 each moved 750,000 base units between canonical ATAs, checking both balances and the profile PDA.</p>
         <figure><figcaption>Linux or WSL · see release prerequisites</figcaption><pre>bash scripts/benchmark-v2.sh</pre></figure>
         <p>Fresh ledgers and keys change the genesis, binary and measured CU. The reproducibility test instead uses a fixed synthetic genesis and a locked toolchain. The <a href="/results.json">earlier V1 differential dataset</a> is separate.</p>
         <h3>Reproduce a release</h3>
@@ -319,7 +336,7 @@ export async function pay(connection, payer, programId, to, publicKey, sign) {
       <section id="keys">
         <div class="eyebrow">Developer tools</div>
         <h2>Keys &amp; migration</h2>
-        <p>Vaults support SLH-DSA-SHA2-128s alone or combined with an Ed25519 transaction signer. Hybrid mode requires both, not either. The separate SLH-DSA + ML-DSA-65 file-signing utility is offline only and does not change the on-chain ABI.</p>
+        <p>Vaults use SLH-DSA-SHA2-128s or, in V2, optionally 128f. Hybrid mode additionally requires an Ed25519 transaction signer. ML-DSA-65 is available for offline signatures only.</p>
         <p>A different key configuration derives a different vault. Export public configurations, build an offline <code>migration-plan</code> and run <code>verify-migration</code> before reviewing it. The commands do not send funds, rotate a PDA in place or automatically preserve application state.</p>
         <a href="https://github.com/imadegoodstuff/sust/blob/main/js/KEYS.md">SDK configuration and migration instructions ↗</a>
       </section>
@@ -364,7 +381,7 @@ export async function pay(connection, payer, programId, to, publicKey, sign) {
         <dl>
           <dt>must be bool</dt><dd>Use a comparison such as <code>require amount &gt; 0</code>. A number is not a condition.</dd>
           <dt>require:N</dt><dd>The condition at line N failed at runtime. Read the source and IDL for the deployed build, not a later edit.</dd>
-          <dt>NotTokenAccount</dt><dd>Pass the token account, not a wallet or mint. Check the token program and layout. Token-2022 requires constrained parameters and no extensions.</dd>
+          <dt>NotTokenAccount</dt><dd>Pass the token account, not a wallet or mint. Check the token program and layout. Token-2022 allows only base accounts or canonical ATAs with ImmutableOwner.</dd>
           <dt>StaleNonce</dt><dd>Another call already used this nonce. Read the current vault state and have the user approve a new call before signing again.</dd>
           <dt>HTTP 402</dt><dd>Check the prepaid balance and spending limit. Obtain a new quote before changing the approved maximum.</dd>
           <dt>HTTP 409</dt><dd>The ID is already linked to a different operation. Use a new ID only for a genuinely new request.</dd>

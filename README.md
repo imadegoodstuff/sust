@@ -87,16 +87,23 @@ uses separate vault addresses, and does not automatically migrate any funds.
   algorithm, genesis, program ID, vault, key version, nonce, expiry, purpose
   and payload hash. The initial operator and independent recovery authority
   each have one session slot. After expiry anyone can close a session;
-  only the original authority gets the rent.
+  only the original authority gets the rent. Operator and recovery each
+  select SLH-DSA-SHA2-128s or 128f. Purpose 4 migrates the operator to the
+  other parameter set under the current policy without moving funds.
 - [Account parameters](sustc/ACCOUNTS.md) and [typed example](examples/typed_vault.sust):
-  `signer`, `treasury_pda`, `token_account`, `token2022_account`. Supply
+  `signer`, `treasury_pda`, `token_account`, `token2022_account`. The SDK
+  derives PDAs and canonical ATAs for [classic SPL](examples/constrained.sust)
+  and [Token-2022](examples/associated.sust) from IDL relationships. Supply
   additional transaction signers as `accountSigners` in `sendCall` or `sendCallV2`.
 - [Effect reports](sustc/EFFECTS.md): declare a `MAX_SOL_PER_CALL` constant
   in lamports and use `--strict` to require a conservative spending bound.
 - [Reproducible certificates and immutable deployment checks](tools/release/README.md).
   Build equality and verification of an extracted Lean model do not imply
   source-to-sBPF semantic equivalence.
-- [Benchmark evidence](js/public/security-v2.json): run `bash scripts/benchmark-v2.sh`
+- [Replay a certified V1 program](tools/release/TRACE.md) against an independent
+  eight-call model. [Detached certificate signatures](js/RELEASE-SIGNATURES.md)
+  accept ML-DSA-65, SLH-DSA-SHA2-128s or both offline. ML-DSA is not on-chain.
+- [Benchmark evidence](js/public/agility.json): run `bash scripts/benchmark-v2.sh`
   after installing the release prerequisites, the Solana CLI, test validator
   and JS dependencies. The validator checks use temporary keys and local funds.
 
@@ -132,7 +139,7 @@ Types: `u64`, `bool`, `address`.
 `;` after a statement is optional. Comments are `//`.
 
 Not in the language: loops, your own helper functions, calls to programs
-other than System, classic SPL Token and extension-free Token-2022, address literals. A call
+other than System, classic SPL Token and restricted Token-2022, address literals. A call
 therefore always ends, and its cost is bounded by the length of the function.
 
 Token transfers are done by the SPL Token program, which the runtime calls

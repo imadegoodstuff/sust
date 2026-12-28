@@ -12,7 +12,7 @@ import * as v2 from "./v2.js";
 import { initVaultIx } from "./sdk.js";
 
 const dir = mkdtempSync(path.join(tmpdir(), "sust-v2-"));
-const out = path.resolve(process.argv[2] || path.join(dir, "out"));
+const out = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith("--")) || path.join(dir, "out"));
 const endpoint = "http://127.0.0.1:19047";
 const validator = spawn("solana-test-validator", [
   "--ledger", path.join(dir, "ledger"), "--quiet", "--bind-address", "127.0.0.1",
@@ -38,7 +38,7 @@ try {
   const recipient = Keypair.generate().publicKey, cosigner = Keypair.generate();
   const file = ext => path.join(out, `restricted.${ext}`);
   const read = ext => JSON.parse(readFileSync(file(ext)));
-  execFileSync("target/release/sustc", ["build", "examples/restricted.sust", "--out", out,
+  execFileSync(process.env.SUSTC || "target/release/sustc", ["build", "examples/restricted.sust", "--out", out,
     "--strict", "--genesis-hash", genesisHash, "--program-id", programId.toBase58()], { stdio: "inherit" });
   assert.equal(read("domain.json").genesisHash, genesisHash);
   assert.deepEqual(read("solana.json").instructions.map(x => x.discriminator[0]), [32,33,34,35,36,37,38,39]);
@@ -74,6 +74,46 @@ try {
     transfer(treasury, 10_000_000), transfer(recipient, 1_000_000), transfer(recovery.publicKey, 500_000_000),
     transfer(next.publicKey, 500_000_000));
   const base = { programId, genesisHash, vault, idl };
+  if (process.argv.includes("--agility")) {
+    const recipient = Keypair.generate().publicKey;
+    const newKeys = v2.keygen(v2.FAST);
+    const fresh = v2.keygen(v2.SMALL);
+    const newBackup = v2.keygen(v2.FAST);
+    const policy = { ...config, recoverySuite: v2.FAST, recoveryPQ: newBackup.publicKey };
+    const agile = v2.vaultAddressV2(programId, genesisHash, policy);
+    const funds = v2.treasuryAddress(programId, agile);
+    const inspect = async () => v2.decodeVaultV2((await rpc.getAccountInfo(agile)).data, idl);
+    const invoke = (keyPair, opts) => v2.sendCallV2(rpc, payer,
+      { ...base, vault: agile, keys: keyPair, hybridSigner: cosigner, ...opts });
+    const migrate = (current, target) => invoke(current, { purpose: 4,
+      payload: v2.migrationPayloadV2(target.suite, target.publicKey, payer.publicKey, config.edPk) });
+    await tx(payer, v2.initVaultV2Ix(programId, payer.publicKey, genesisHash, policy),
+      transfer(funds, 5_000_000), transfer(recipient, 1_000_000));
+    await migrate(keys, newKeys);
+    assert.equal((await inspect()).suite, v2.FAST);
+    assert.equal((await inspect()).keyVersion, 1n);
+    await assert.rejects(invoke(keys, { fn: "configure", args: { recipient } }), /wrong V2 signature suite/);
+    const configured = await invoke(newKeys, { fn: "configure", args: { recipient } });
+    console.log("128f three-batch verify and configure OK", configured.transactions);
+    const before = await rpc.getBalance(recipient);
+    await invoke(newKeys, { fn: "pay", args: { to: recipient, amount: 100_000n } });
+    assert.equal(await rpc.getBalance(recipient), before + 100_000);
+    await migrate(newKeys, fresh);
+    const result = await inspect();
+    assert.equal(result.suite, v2.SMALL);
+    assert(result.hybrid && result.pqPk.equals(fresh.publicKey) && result.state.recipient.equals(recipient));
+    assert.equal(result.keyVersion, 2n);
+    assert.equal(result.nonce, 4n);
+    assert.equal(result.recoverySuite, v2.FAST);
+    await v2.sendCallV2(rpc, recovery, { ...base, vault: agile, keys: newBackup, purpose: 3,
+      payload: v2.rotationPayloadV2(rotated.publicKey, next.publicKey, config.edPk) });
+    assert((await inspect()).pendingSlot > await slot());
+    await invoke(fresh, { purpose: 2 });
+    assert.equal((await inspect()).pendingSlot, 0n);
+    assert.equal(await rpc.getBalance(funds), 4_900_000);
+    assert.equal(await rpc.getAccountInfo(v2.sessionAddress(programId, agile, payer.publicKey)), null);
+    console.log("AGILITY-OK: 128s -> 128f -> 128s, role-specific recovery, hybrid, state and rent");
+  }
   const send = opts => v2.sendCallV2(rpc, payer, { ...base, keys, hybridSigner: cosigner, ...opts });
   const recoveryCall = payload => v2.sendCallV2(rpc, recovery, { ...base, keys: backup, purpose: 3, payload });
   const session = v2.sessionAddress(programId, vault, payer.publicKey);

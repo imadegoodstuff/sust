@@ -3,10 +3,22 @@
 use super::*;
 
 const TOKEN_2022: Pubkey = solana_program::pubkey!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+const ASSOCIATED_TOKEN_PROGRAM: Pubkey = solana_program::pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 const MINT_LEN: usize = 82;
 
-// Both token programs use the same base Pack layouts. Exact lengths reject
-// *all* extensions, even unknown TLVs, before an instruction can be invoked.
+// Check only the canonical address. Never return bump seeds for signing.
+fn check_derived(key: &Pubkey, seeds: &[&[u8]], program: &Pubkey) -> ProgramResult {
+    if !Pubkey::try_find_program_address(seeds, program).is_some_and(|(address, _)| address == *key) {
+        return Err(SustError::WrongAddress.into());
+    }
+    Ok(())
+}
+
+fn check_ata(key: &Pubkey, mint: &Pubkey, owner: &Pubkey, token_program: &Pubkey) -> ProgramResult {
+    check_derived(key, &[owner.as_ref(), token_program.as_ref(), mint.as_ref()], &ASSOCIATED_TOKEN_PROGRAM)
+}
+
+// Both token programs use the same base Pack layouts.
 fn option_tag(data: &[u8], off: usize) -> bool {
     matches!(data[off..off + 4], [0 | 1, 0, 0, 0])
 }
@@ -17,10 +29,28 @@ fn check_token(
     mint: Option<&Pubkey>,
     owner: Option<&Pubkey>,
 ) -> ProgramResult {
+    checked_layout(account, program, mint, owner, false)
+}
+
+// The associated-token program initializes Token-2022 ATAs with ImmutableOwner.
+// Accept exactly Account + ImmutableOwner(type=7, length=0) at the canonical
+// address. No other TLV, padding, fee or hook is part of this account type.
+fn checked_layout(
+    account: &AccountInfo,
+    program: &Pubkey,
+    mint: Option<&Pubkey>,
+    owner: Option<&Pubkey>,
+    allow_ata: bool,
+) -> ProgramResult {
     let d = account.try_borrow_data()?;
+    if d.len() != TOKEN_ACCOUNT_LEN {
+        if !allow_ata || *program != TOKEN_2022 || d.get(TOKEN_ACCOUNT_LEN..) != Some(&[2, 7, 0, 0, 0][..]) {
+            return Err(SustError::NotTokenAccount.into());
+        }
+        check_ata(account.key, &rd_key(&d, 0), &rd_key(&d, 32), program)?;
+    }
     if account.owner != program
         || account.executable
-        || d.len() != TOKEN_ACCOUNT_LEN
         || d[108] != 1 // initialized, not frozen
         || !option_tag(&d, 72)
         || !option_tag(&d, 109)
@@ -64,6 +94,27 @@ impl<'a, 'info> Call<'a, 'info> {
         Ok(())
     }
 
+    pub fn require_pda(&self, key: &Pubkey, seed: &Pubkey) -> ProgramResult {
+        check_derived(key, &[b"sust", seed.as_ref()], self.vault.owner)
+    }
+
+    pub fn require_associated_token(&self, key: &Pubkey, mint: &Pubkey, owner: &Pubkey) -> ProgramResult {
+        check_ata(key, mint, owner, &TOKEN_PROGRAM)?;
+        self.require_token_account(key, Some(mint), Some(owner))
+    }
+
+    pub fn require_associated_token2022(
+        &self,
+        key: &Pubkey,
+        mint: &Pubkey,
+        decimals: u8,
+        owner: &Pubkey,
+    ) -> ProgramResult {
+        check_ata(key, mint, owner, &TOKEN_2022)?;
+        check_mint(self.listed(mint)?, decimals)?;
+        checked_layout(self.listed(key)?, &TOKEN_2022, Some(mint), Some(owner), true)
+    }
+
     pub fn require_token_account(&self, key: &Pubkey, mint: Option<&Pubkey>, owner: Option<&Pubkey>) -> ProgramResult {
         check_token(self.listed(key)?, &TOKEN_PROGRAM, mint, owner)
     }
@@ -81,7 +132,7 @@ impl<'a, 'info> Call<'a, 'info> {
 
     pub fn token2022_balance(&self, key: &Pubkey) -> Result<u64, ProgramError> {
         let account = self.listed(key)?;
-        check_token(account, &TOKEN_2022, None, None)?;
+        checked_layout(account, &TOKEN_2022, None, None, true)?;
         let d = account.try_borrow_data()?;
         Ok(rd_u64(&d, TOKEN_AMOUNT_OFFSET))
     }
@@ -97,9 +148,9 @@ impl<'a, 'info> Call<'a, 'info> {
         if !self.listed(program)?.executable {
             return Err(ProgramError::IncorrectProgramId);
         }
-        check_token(source, program, mint, Some(self.treasury.key))?;
+        checked_layout(source, program, mint, Some(self.treasury.key), true)?;
         let source_mint = rd_key(&source.try_borrow_data()?, 0);
-        check_token(dest, program, Some(&source_mint), None)
+        checked_layout(dest, program, Some(&source_mint), None, true)
     }
 
     /// The original untyped path remains unchanged for existing programs.
@@ -193,6 +244,46 @@ mod tests {
         data[44] = 6;
         data[45] = 1;
         account(key(1), TOKEN_2022, data)
+    }
+
+    #[test]
+    fn canonical_addresses_match_web3_and_still_require_valid_token_data() {
+        // Independent web3.js findProgramAddressSync vectors: seed/owner [3;32],
+        // mint [1;32], vault program [9;32], and each fixed token program.
+        let pda = solana_program::pubkey!("8sAZWgsQZMbAyTmE75JDpzygQag6F2JDqSt3Vr5horUR");
+        let classic = solana_program::pubkey!("4iVXddBZKmBBRndg5o9PCs4pG4kP59at3r7oD4kdM62i");
+        let modern = solana_program::pubkey!("AaLVmdZ5HR9j4Ue2LvyxoigMcjCyix5DqN2eNdZdZmvf");
+        let vault = account(key(8), key(9), vec![]);
+        let treasury = account(key(3), system_program::ID, vec![]);
+        let base = token(2, 3).try_borrow_data().unwrap().to_vec();
+        let rest = [
+            mint(), account(classic, TOKEN_PROGRAM, base.clone()), account(modern, TOKEN_2022, base.clone()),
+            account(key(4), TOKEN_PROGRAM, base.clone()),
+        ];
+        let cx = Call { vault: &vault, treasury: &treasury, system: &treasury, rest: &rest, treasury_bump: 1 };
+        cx.require_pda(&pda, &key(3)).unwrap();
+        assert!(cx.require_pda(&pda, &key(4)).is_err());
+        assert!(cx.require_pda(&classic, &key(3)).is_err());
+        assert!(cx.require_treasury_pda(&pda).is_err());
+        cx.require_associated_token(&classic, &key(1), &key(3)).unwrap();
+        cx.require_associated_token2022(&modern, &key(1), 6, &key(3)).unwrap();
+        assert!(cx.require_associated_token(&key(4), &key(1), &key(3)).is_err());
+        assert!(cx.require_associated_token(&modern, &key(1), &key(3)).is_err());
+        assert!(cx.require_associated_token2022(&modern, &key(1), 9, &key(3)).is_err());
+        rest[1].try_borrow_mut_data().unwrap()[32] = 7;
+        rest[2].try_borrow_mut_data().unwrap()[0] = 7;
+        assert!(cx.require_associated_token(&classic, &key(1), &key(3)).is_err());
+        assert!(cx.require_associated_token2022(&modern, &key(1), 6, &key(3)).is_err());
+
+        let mut extended = base;
+        extended.extend_from_slice(&[2, 7, 0, 0, 0]); // Account + ImmutableOwner TLV
+        let rest = [mint(), account(modern, TOKEN_2022, extended)];
+        let cx = Call { rest: &rest, ..cx };
+        cx.require_associated_token2022(&modern, &key(1), 6, &key(3)).unwrap();
+        assert_eq!(cx.token2022_balance(&modern).unwrap(), 42);
+        assert!(cx.require_token2022_account(&modern, &key(1), 6, Some(&key(3))).is_err());
+        rest[1].try_borrow_mut_data().unwrap()[166] = 8;
+        assert!(cx.require_associated_token2022(&modern, &key(1), 6, &key(3)).is_err());
     }
 
     #[test]

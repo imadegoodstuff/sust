@@ -452,6 +452,23 @@ mod tests {
     }
 
     #[test]
+    fn native_constraints_keep_token_kind_and_do_not_pin_a_recipient() {
+        inspect(
+            "vault V { guarded fn pay(w: signer, p: pda(w), t: treasury_pda, m: address,
+                src: associated_token2022(m, 6, t), dst: associated_token2022(m, 6, w)) {
+                let a = src let b = a transfer_token(b, dst, 42)
+            } }",
+            |r| {
+                assert_eq!(r.warnings.iter().map(|w| w.code).collect::<Vec<_>>(), ["S101"]);
+                let json = r.json();
+                assert!(json.contains(r#""constraint":"pda(w)""#));
+                assert!(json.contains(r#""constraint":"associated_token2022(m, 6, t)""#));
+                assert!(json.contains(r#""kind":"token2022Transfer""#));
+            },
+        );
+    }
+
+    #[test]
     fn sequential_branches_do_not_enumerate_paths() {
         let body =
             "if flag { transfer(self.dest, 1) } else { transfer(self.dest, 2) } ".repeat(100);

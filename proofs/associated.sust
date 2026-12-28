@@ -1,0 +1,15 @@
+// Exercise forward references and both directions of typed/associated routing.
+vault Associated {
+    guarded fn classic(src: token_account(mint, treasury), dst: associated_token(mint, owner),
+                       owner: pda(seed), seed: address, mint: address, treasury: treasury_pda) {
+        let recipient = dst
+        transfer_token(src, recipient, token_balance(recipient))
+    }
+
+    guarded fn modern(src: associated_token2022(mint, 6, treasury), dst: token2022_account(mint, 6),
+                      spare: associated_token2022(mint, 6, who), derived: pda(who), who: signer,
+                      mint: address, treasury: treasury_pda) {
+        let account = src
+        transfer_token(account, dst, token_balance(account))
+    }
+}

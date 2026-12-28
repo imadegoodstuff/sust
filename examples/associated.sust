@@ -1,0 +1,23 @@
+// A signed beneficiary, its profile PDA and canonical Token-2022 accounts.
+vault Associated {
+    state {
+        configured: bool,
+        profile: address,
+        recipient: address,
+    }
+
+    guarded fn configure(owner: signer, profile: pda(owner), mint: address, dst: associated_token2022(mint, 6, owner)) {
+        require !self.configured
+        self.profile = profile
+        self.recipient = dst
+        self.configured = true
+    }
+
+    guarded fn pay(owner: signer, profile: pda(owner), treasury: treasury_pda, mint: address, src: associated_token2022(mint, 6, treasury), dst: associated_token2022(mint, 6, owner), amount: u64) {
+        require self.configured && profile == self.profile
+        require dst == self.recipient
+        require amount > 0 && amount <= 1_000_000
+        require token_balance(src) >= amount
+        transfer_token(src, dst, amount)
+    }
+}

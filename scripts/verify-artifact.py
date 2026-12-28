@@ -53,16 +53,34 @@ class Constraint:
     mint: Optional[str] = None
     decimals: Optional[int] = None
     owner: Optional[str] = None
+    seed: Optional[str] = None
+
+    @property
+    def is_2022(self):
+        return self.kind in ("token2022_account", "associated_token2022")
+
+    @property
+    def is_token(self):
+        return self.is_2022 or self.kind in ("token_account", "associated_token")
+
+    @property
+    def is_associated(self):
+        return self.kind in ("associated_token", "associated_token2022")
 
     def lean(self, arg, params):
         def address(name):
-            ensure((ident(name), "address") in params, f"undeclared address {name!r}")
+            ensure(isinstance(name, str) and (ident(name), "address") in params,
+                   f"undeclared address {name!r}")
             return f'"{name}"'
 
         def optional(name):
             return "none" if name is None else f"(some {address(name)})"
 
         target = address(arg)
+        if self.kind == "pda":
+            ensure(self == Constraint("pda", seed=self.seed), "unexpected PDA metadata")
+            return f"(.pda {target} {address(self.seed)})"
+        ensure(self.seed is None, "unexpected seed")
         if self.kind in ("signer", "treasury_pda"):
             ensure(self == Constraint(self.kind), "unexpected account metadata")
             op = "signer" if self.kind == "signer" else "treasury"
@@ -71,8 +89,13 @@ class Constraint:
             ensure(self.decimals is None and (self.owner is None or self.mint is not None),
                    "invalid token metadata")
             return f"(.token {target} {optional(self.mint)} {optional(self.owner)})"
-        ensure(self.kind == "token2022_account" and self.mint is not None and
-               nat(self.decimals) <= 255, "unsupported account constraint")
+        if self.kind == "associated_token":
+            ensure(self.decimals is None, "unexpected classic token decimals")
+            return f"(.associatedToken {target} {address(self.mint)} {address(self.owner)})"
+        ensure(self.is_2022 and nat(self.decimals) <= 255, "unsupported account constraint")
+        if self.kind == "associated_token2022":
+            return (f"(.associatedToken2022 {target} {address(self.mint)} "
+                    f"{self.decimals} {address(self.owner)})")
         return f"(.token2022 {target} {address(self.mint)} {self.decimals} {optional(self.owner)})"
 
 
@@ -92,10 +115,11 @@ def idl_signature(f):
         if set(arg) == {"name", "type"}:
             continue
         ensure("constraint" in arg and
-               set(arg) <= {"name", "type", "constraint", "mint", "owner", "decimals"} and
+               set(arg) <= {"name", "type", "constraint", "mint", "owner", "decimals", "seed"} and
                all(v is not None for v in arg.values()), "unsupported IDL argument shape")
-        constraints[name] = Constraint(arg["constraint"], arg.get("mint"),
-                                       arg.get("decimals"), arg.get("owner"))
+        constraints[name] = Constraint(arg["constraint"], mint=arg.get("mint"),
+                                       decimals=arg.get("decimals"), owner=arg.get("owner"),
+                                       seed=arg.get("seed"))
     return signature(f["selector"], f["name"], params, constraints)
 
 
@@ -148,24 +172,34 @@ class Rust:
             self.want("(&")
             arg = self.name("p_")
             ensure(arg not in checks, "duplicate account check")
-            if kind == "token_account":
-                self.uses_tokens = True
+            if kind == "pda":
+                self.want(", &")
+                checks[arg] = Constraint(kind, seed=self.name("p_"))
+            elif kind == "token_account":
                 self.want(",")
                 mint = self.optional_address()
                 self.want(",")
                 checks[arg] = Constraint(kind, mint, owner=self.optional_address())
-            elif kind == "token2022_account":
-                self.uses_tokens = self.uses_2022 = True
+            elif kind in ("token2022_account", "associated_token", "associated_token2022"):
                 self.want(", &")
                 mint = self.name("p_")
                 self.want(",")
-                decimals = nat(int(self.take()))
-                self.want(",")
-                checks[arg] = Constraint(kind, mint, decimals, self.optional_address())
+                decimals = None
+                if kind != "associated_token":
+                    decimals = nat(int(self.take()))
+                    self.want(",")
+                if kind == "token2022_account":
+                    owner = self.optional_address()
+                else:
+                    self.want("&")
+                    owner = self.name("p_")
+                checks[arg] = Constraint(kind, mint, decimals, owner)
             else:
                 ensure(kind in ("signer", "treasury_pda"), "unknown account check")
                 checks[arg] = Constraint(kind)
             self.want(")?;")
+            self.uses_tokens |= checks[arg].is_token
+            self.uses_2022 |= checks[arg].is_2022
         return checks
 
     def parse(self):
@@ -218,6 +252,10 @@ class Rust:
         ensure(name not in self.names, "duplicate binding")
         self.names[name] = len(self.names)
         return self.names[name]
+
+    def treasury_owner(self, check):
+        return (check.owner is not None and
+                self.constraints.get("p_" + check.owner) == Constraint("treasury_pda"))
 
     def block(self):
         scope = self.names.copy()
@@ -284,20 +322,26 @@ class Rust:
         self.want("; let amount =")
         amount = self.expr()
         if source is not None:
+            ensure(source != dest, "identical transfer endpoints")
             if src_check is None and dst_check is None:
                 self.want("; cx.transfer_token(&from, &to, amount)?; }")
             else:
-                ensure(src_check and dst_check and src_check.kind == dst_check.kind and
-                       src_check.kind in ("token_account", "token2022_account") and
+                ensure(src_check and dst_check and src_check.is_token and dst_check.is_token and
+                       src_check.is_2022 == dst_check.is_2022 and
                        src_check.decimals == dst_check.decimals and
                        (not src_check.mint or not dst_check.mint or src_check.mint == dst_check.mint),
                        "incompatible transfer account checks")
-                if src_check.kind == "token_account":
+                ensure(src_check.owner is None or self.treasury_owner(src_check),
+                       "token source owner must be treasury_pda")
+                ensure(not (src_check.is_associated and dst_check.is_associated and
+                            self.treasury_owner(dst_check)), "identical treasury ATAs")
+                if not src_check.is_2022:
                     self.want("; cx.transfer_typed_token(&from, &to, amount)?; }")
                 else:
                     self.want(f"; cx.transfer_token2022(&from, &to, &p_{src_check.mint}, "
                               f"{src_check.decimals}, amount)?; }}")
             return f"(.transferToken {source} {dest} {amount})"
+        ensure(dst_check is None or dst_check.kind == "signer", "invalid SOL recipient")
         self.want("; cx.transfer(&to, amount)?; }")
         return f"(.transfer {dest} {amount})"
 
@@ -322,8 +366,8 @@ class Rust:
                 self.uses_tokens = True
                 self.want("(&(")
                 check = self.constraints.get(self.peek())
-                ensure((check is None or check.kind in ("token_account", "token2022_account")) and
-                       (method == "token2022_balance") == bool(check and check.kind == "token2022_account"),
+                ensure((check is None or check.is_token) and
+                       (method == "token2022_balance") == bool(check and check.is_2022),
                        "incompatible balance account check")
                 account = self.expr()
                 self.want("))?")
@@ -422,6 +466,19 @@ def confirm(actual, expected, label):
     return actual
 
 
+def mutate(data, before, after):
+    ensure(before in data, f"missing mutation site: {before!r}")
+    return data.replace(before, after, 1)
+
+
+def expect_rejection(idl, rust):
+    try:
+        extract(idl, rust, "Unknown")
+    except ValueError:
+        return
+    raise ValueError("unsupported artifact shape accepted")
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", nargs="*")
@@ -434,7 +491,7 @@ def main():
         if args.source or args.idl or args.rust:
             cli.error("--self-test takes no input artifacts")
         args.source = [str(p) for d in ("examples", "tests") for p in sorted((ROOT / d).glob("*.sust"))]
-        args.source.append(str(PROOFS / "optimization.sust"))
+        args.source.extend(str(PROOFS / name) for name in ("optimization.sust", "associated.sust"))
     if not args.source or (len(args.source) != 1 and (args.idl or args.rust)):
         cli.error("supply sources, or one source with optional --idl and --rust")
     instances = ["import Sust\nopen Sust.Artifact\nset_option maxRecDepth 8192\n"]
@@ -453,9 +510,7 @@ def main():
                      (b"get_bool(16)", b"get_bool(15)"), (b"set_u64(8,", b"set_u64(16,"),
                      (b"let amount = p_amount;", b"let amount = p_to;")]
         for i, (before, after) in enumerate(mutations):
-            changed = rust.replace(before, after, 1)
-            ensure(changed != rust, "missing mutation site")
-            instances.append(extract(idl, changed, f"Bad{i}", False))
+            instances.append(extract(idl, mutate(rust, before, after), f"Bad{i}", False))
         broken = json.loads(idl)
         broken["state"][1]["offset"] = 0
         instances.append(extract(json.dumps(broken), rust, "BadLayout", False))
@@ -464,9 +519,7 @@ def main():
                 (b"cx.require_signer(&p_approver)?;", b""),
                 (b"Some(&p_treasury)", b"None"),
                 (b"cx.require_signer(&p_approver)?;", b"cx.require_treasury_pda(&p_approver)?;")]):
-            changed = rust.replace(before, after, 1)
-            ensure(changed != rust, "missing account mutation site")
-            instances.append(extract(idl, changed, f"BadCheck{i}", False))
+            instances.append(extract(idl, mutate(rust, before, after), f"BadCheck{i}", False))
         broken = json.loads(idl)
         decimal_arg = next(arg for f in broken["functions"] for arg in f["params"]
                            if "decimals" in arg)
@@ -474,14 +527,44 @@ def main():
         instances.append(extract(json.dumps(broken), rust, "BadDecimals", False))
         for before, after in [(b"require_signer", b"require_unknown"),
                               (b"transfer_token2022", b"transfer_token")]:
-            changed = rust.replace(before, after, 1)
-            ensure(changed != rust, "missing parser mutation site")
-            try:
-                extract(idl, changed, "Unknown")
-            except ValueError:
-                parser_controls += 1
-                continue
-            raise ValueError("unsupported Rust shape accepted")
+            expect_rejection(idl, mutate(rust, before, after))
+            parser_controls += 1
+        idl, rust = emit(str(PROOFS / "associated.sust"))
+        for i, (before, after) in enumerate([
+                (b"require_pda(&p_owner, &p_seed)", b"require_pda(&p_owner, &p_mint)"),
+                (b"&p_dst, &p_mint, &p_owner", b"&p_dst, &p_mint, &p_seed"),
+                (b"require_associated_token(&p_dst, &p_mint, &p_owner)",
+                 b"require_token_account(&p_dst, Some(&p_mint), Some(&p_owner))"),
+                (b"cx.require_associated_token2022(&p_spare, &p_mint, 6, &p_who)?;", b"")]):
+            instances.append(extract(idl, mutate(rust, before, after), f"BadAssociated{i}", False))
+        # Even identical signatures must fail for illegal roles or conflicting decimals.
+        for i, (name, field, value, before, after) in enumerate([
+                ("owner", "seed", "treasury", b"&p_owner, &p_seed", b"&p_owner, &p_treasury"),
+                ("dst", "owner", "src", b"&p_dst, &p_mint, &p_owner", b"&p_dst, &p_mint, &p_src"),
+                ("spare", "mint", "who", b"&p_spare, &p_mint", b"&p_spare, &p_who"),
+                ("spare", "decimals", 9, b"&p_spare, &p_mint, 6", b"&p_spare, &p_mint, 9")]):
+            broken = json.loads(idl)
+            arg = next(p for f in broken["functions"] for p in f["params"] if p["name"] == name)
+            arg[field] = value
+            instances.append(extract(json.dumps(broken), mutate(rust, before, after),
+                                     f"BadMetadata{i}", False))
+        for before, after in [(b"token2022_balance", b"token_balance"),
+                              (b"transfer_typed_token", b"transfer_token"),
+                              (b"&p_mint, 6, amount", b"&p_mint, 9, amount"),
+                              (b"&p_src, &p_mint, 6, &p_treasury", b"&p_src, &p_mint, 6, &p_who"),
+                              (b"&p_dst, &p_mint, &p_owner", b"&p_dst, &p_mint, None")]:
+            expect_rejection(idl, mutate(rust, before, after))
+            parser_controls += 1
+        for field, value in [("owner", None), ("seed", "seed"), ("decimals", 6)]:
+            broken = json.loads(idl)
+            arg = next(p for f in broken["functions"] for p in f["params"]
+                       if p.get("constraint") == "associated_token")
+            if value is None:
+                del arg[field]
+            else:
+                arg[field] = value
+            expect_rejection(json.dumps(broken), rust)
+            parser_controls += 1
     program = "".join(instances)
     subprocess.run(["lake", "build"], cwd=PROOFS, check=True)
     subprocess.run(["lake", "env", "lean", "--stdin"], cwd=PROOFS, check=True, input=program.encode())

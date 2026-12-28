@@ -1,4 +1,4 @@
-//! SLH-DSA-SHA2-128s signature verification (FIPS 205), written so that it can
+//! SLH-DSA-SHA2-128s and -128f verification (FIPS 205), written so that it can
 //! be paused and resumed between Solana transactions.
 //!
 //! This crate only verifies. It never touches secret keys, so it has no
@@ -9,11 +9,12 @@
 //! The SHA-256 implementation is supplied by the caller through [`Sha256`]:
 //! on chain it is the `sol_sha256` syscall, off chain it is the `sha2` crate.
 //!
-//! Verification is split into [`STAGES`] stages:
+//! Verification is split into [`STAGES`] (128s) or [`FAST_STAGES`] (128f):
 //!   * stage 0      message digest (H_msg) and the FORS public key
-//!   * stages 1..=7 one XMSS layer of the hypertree each
-//! After the last stage, [`State::accepted`] compares the computed root with
-//! the root in the public key.
+//!   * stages 1..=7 (128s) or 1..=22 (128f) one XMSS layer each
+//! Use [`State::accepted`] for 128s and [`State::accepted_fast`] for 128f.
+//! The caller must bind the parameter set and inputs to the session: the
+//! serialized state does not encode which parameter set is being verified.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -22,23 +23,23 @@
 pub const N: usize = 16;
 /// Public key: PK.seed || PK.root.
 pub const PK_LEN: usize = 2 * N;
-/// Signature: R || SIG_FORS || SIG_HT.
-pub const SIG_LEN: usize = N + FORS_SIG_LEN + D * XMSS_SIG_LEN;
-/// Number of resumable stages.
-pub const STAGES: u8 = 1 + D as u8;
+/// 128s signature: R || SIG_FORS || SIG_HT.
+pub const SIG_LEN: usize = Small::SIG_LEN;
+/// Number of resumable 128s stages.
+pub const STAGES: u8 = Small::STAGES;
+/// 128f signature: R || SIG_FORS || SIG_HT (17,088 bytes).
+pub const FAST_SIG_LEN: usize = Fast::SIG_LEN;
+/// Number of resumable 128f stages.
+pub const FAST_STAGES: u8 = Fast::STAGES;
 
-const D: usize = 7; // hypertree layers
-const H_PRIME: usize = 9; // height of each XMSS tree
-const A: usize = 12; // height of each FORS tree
-const K: usize = 14; // number of FORS trees
 const LEN1: usize = 32; // WOTS+ message digits (base 16)
 const LEN: usize = 35; // LEN1 + 3 checksum digits
 const W_MINUS_1: u8 = 15;
-const M_LEN: usize = 30; // H_msg output bytes
-const MD_LEN: usize = 21; // ceil(K * A / 8)
 
-const FORS_SIG_LEN: usize = K * (A + 1) * N;
-const XMSS_SIG_LEN: usize = (LEN + H_PRIME) * N;
+// FIPS 205 Table 2: layers, XMSS height, FORS height, FORS tree count.
+struct Params<const D: usize, const H_PRIME: usize, const A: usize, const K: usize>;
+type Small = Params<7, 9, 12, 14>;
+type Fast = Params<22, 3, 6, 33>;
 
 const WOTS_HASH: u8 = 0;
 const WOTS_PK: u8 = 1;
@@ -96,7 +97,7 @@ fn thash<S: Sha256>(pk_seed: &[u8], adrs: &Adrs, a: &[u8], b: &[u8]) -> [u8; N] 
 /// Progress of one verification. Small enough to store in an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct State {
-    /// Next stage to run; `STAGES` means all stages are done.
+    /// Next stage to run; ends at `STAGES` (128s) or `FAST_STAGES` (128f).
     pub stage: u8,
     /// FORS public key after stage 0, then the root of each XMSS layer.
     pub node: [u8; N],
@@ -108,14 +109,20 @@ pub struct State {
 
 impl State {
     pub const fn new() -> Self {
-        State { stage: 0, node: [0u8; N], idx_tree: 0, idx_leaf: 0 }
+        State {
+            stage: 0,
+            node: [0u8; N],
+            idx_tree: 0,
+            idx_leaf: 0,
+        }
     }
 
+    /// Completion of a 128s verification only.
     pub fn is_done(&self) -> bool {
         self.stage >= STAGES
     }
 
-    /// True only if every stage has run and the computed root equals PK.root.
+    /// True only if every 128s stage has run and the computed root equals PK.root.
     pub fn accepted(&self, pk: &[u8; PK_LEN]) -> bool {
         self.is_done() && self.node[..] == pk[N..]
     }
@@ -129,44 +136,82 @@ impl State {
         sig: &[u8; SIG_LEN],
         m_prime: &[&[u8]; 4],
     ) -> bool {
-        if self.is_done() {
+        Small::step::<S>(self, pk, sig, m_prime)
+    }
+
+    /// Runs one 128f stage, with the same message convention as [`Self::step`].
+    /// Returns `false` once all 23 stages have run. Do not mix with `step`.
+    pub fn step_fast<S: Sha256>(
+        &mut self,
+        pk: &[u8; PK_LEN],
+        sig: &[u8; FAST_SIG_LEN],
+        m_prime: &[&[u8]; 4],
+    ) -> bool {
+        Fast::step::<S>(self, pk, sig, m_prime)
+    }
+
+    /// True only at the end of 128f verification with a matching PK.root.
+    pub fn accepted_fast(&self, pk: &[u8; PK_LEN]) -> bool {
+        self.stage == FAST_STAGES && self.node[..] == pk[N..]
+    }
+}
+
+impl<const D: usize, const H_PRIME: usize, const A: usize, const K: usize>
+    Params<D, H_PRIME, A, K>
+{
+    const STAGES: u8 = 1 + D as u8;
+    const FORS_SIG_LEN: usize = K * (A + 1) * N;
+    const XMSS_SIG_LEN: usize = (LEN + H_PRIME) * N;
+    const SIG_LEN: usize = N + Self::FORS_SIG_LEN + D * Self::XMSS_SIG_LEN;
+    const MD_LEN: usize = (K * A).div_ceil(8);
+    const TREE_BITS: usize = (D - 1) * H_PRIME;
+    const TREE_LEN: usize = Self::TREE_BITS.div_ceil(8);
+    const LEAF_LEN: usize = H_PRIME.div_ceil(8);
+    const M_LEN: usize = Self::MD_LEN + Self::TREE_LEN + Self::LEAF_LEN;
+    const LEAF_MASK: u16 = (1 << H_PRIME) - 1;
+
+    fn step<S: Sha256>(
+        state: &mut State,
+        pk: &[u8; PK_LEN],
+        sig: &[u8],
+        m_prime: &[&[u8]; 4],
+    ) -> bool {
+        if state.stage >= Self::STAGES {
             return false;
         }
         let pk_seed = &pk[..N];
-        if self.stage == 0 {
-            let r = &sig[..N];
-            let digest = h_msg::<S>(r, pk, m_prime);
-            let mut md = [0u8; MD_LEN];
-            md.copy_from_slice(&digest[..MD_LEN]);
-
-            // idx_tree: next 7 bytes, reduced mod 2^(h - h/d) = 2^54.
+        if state.stage == 0 {
+            let digest = h_msg::<S>(&sig[..N], pk, m_prime, Self::M_LEN);
+            // Each field starts at a byte boundary (Algorithm 20).
+            let (md, indices) = digest[..Self::M_LEN].split_at(Self::MD_LEN);
+            let (tree, leaf) = indices.split_at(Self::TREE_LEN);
             let mut t = [0u8; 8];
-            t[1..].copy_from_slice(&digest[MD_LEN..MD_LEN + 7]);
-            self.idx_tree = u64::from_be_bytes(t) & ((1u64 << 54) - 1);
-            // idx_leaf: next 2 bytes, reduced mod 2^(h/d) = 2^9.
-            self.idx_leaf =
-                u16::from_be_bytes([digest[MD_LEN + 7], digest[MD_LEN + 8]]) & 0x1ff;
+            t[8 - Self::TREE_LEN..].copy_from_slice(tree);
+            state.idx_tree = u64::from_be_bytes(t) & ((1u64 << Self::TREE_BITS) - 1);
+            let mut l = [0u8; 2];
+            l[2 - Self::LEAF_LEN..].copy_from_slice(leaf);
+            state.idx_leaf = u16::from_be_bytes(l) & Self::LEAF_MASK;
 
-            let sig_fors = &sig[N..N + FORS_SIG_LEN];
-            self.node =
-                fors_pk_from_sig::<S>(sig_fors, &md, pk_seed, self.idx_tree, self.idx_leaf);
+            let sig_fors = &sig[N..N + Self::FORS_SIG_LEN];
+            state.node =
+                fors_pk_from_sig::<S, A, K>(sig_fors, md, pk_seed, state.idx_tree, state.idx_leaf);
         } else {
-            let layer = (self.stage - 1) as usize;
-            let off = N + FORS_SIG_LEN + layer * XMSS_SIG_LEN;
-            let sig_xmss = &sig[off..off + XMSS_SIG_LEN];
-            self.node = xmss_pk_from_sig::<S>(
+            let layer = (state.stage - 1) as usize;
+            let off = N + Self::FORS_SIG_LEN + layer * Self::XMSS_SIG_LEN;
+            let sig_xmss = &sig[off..off + Self::XMSS_SIG_LEN];
+            state.node = xmss_pk_from_sig::<S, H_PRIME>(
                 sig_xmss,
-                &self.node,
+                &state.node,
                 pk_seed,
                 layer as u8,
-                self.idx_tree,
-                self.idx_leaf as u32,
+                state.idx_tree,
+                state.idx_leaf as u32,
             );
             // Move up one layer of the hypertree.
-            self.idx_leaf = (self.idx_tree & 0x1ff) as u16;
-            self.idx_tree >>= H_PRIME;
+            state.idx_leaf = state.idx_tree as u16 & Self::LEAF_MASK;
+            state.idx_tree >>= H_PRIME;
         }
-        self.stage += 1;
+        state.stage += 1;
         true
     }
 }
@@ -190,12 +235,7 @@ pub fn verify_internal<S: Sha256>(
 
 /// `slh_verify` (FIPS 205 Algorithm 24), pure (not pre-hashed) with context.
 /// Returns `false` for a context longer than 255 bytes.
-pub fn verify<S: Sha256>(
-    pk: &[u8; PK_LEN],
-    sig: &[u8; SIG_LEN],
-    msg: &[u8],
-    ctx: &[u8],
-) -> bool {
+pub fn verify<S: Sha256>(pk: &[u8; PK_LEN], sig: &[u8; SIG_LEN], msg: &[u8], ctx: &[u8]) -> bool {
     if ctx.len() > 255 {
         return false;
     }
@@ -210,19 +250,28 @@ pub fn pure_header(ctx_len: u8) -> [u8; 2] {
 
 /// H_msg for SHA2 category 1:
 /// MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M), m).
-/// m = 30 is less than one SHA-256 output, so MGF1 is a single block.
-fn h_msg<S: Sha256>(r: &[u8], pk: &[u8; PK_LEN], m: &[&[u8]; 4]) -> [u8; M_LEN] {
+/// 128s uses 30 bytes from block 0; 128f also needs two bytes from block 1.
+fn h_msg<S: Sha256>(
+    r: &[u8],
+    pk: &[u8; PK_LEN],
+    m: &[&[u8]; 4],
+    m_len: usize,
+) -> [u8; Fast::M_LEN] {
     let inner = S::hashv(&[r, &pk[..], m[0], m[1], m[2], m[3]]);
     let block = S::hashv(&[r, &pk[..N], &inner, &[0u8; 4]]);
-    let mut out = [0u8; M_LEN];
-    out.copy_from_slice(&block[..M_LEN]);
+    let mut out = [0u8; Fast::M_LEN];
+    out[..32].copy_from_slice(&block);
+    if m_len > 32 {
+        let next = S::hashv(&[r, &pk[..N], &inner, &1u32.to_be_bytes()]);
+        out[32..m_len].copy_from_slice(&next[..m_len - 32]);
+    }
     out
 }
 
 /// `fors_pkFromSig` (FIPS 205 Algorithm 17).
-fn fors_pk_from_sig<S: Sha256>(
+fn fors_pk_from_sig<S: Sha256, const A: usize, const K: usize>(
     sig_fors: &[u8],
-    md: &[u8; MD_LEN],
+    md: &[u8],
     pk_seed: &[u8],
     idx_tree: u64,
     idx_leaf: u16,
@@ -231,12 +280,12 @@ fn fors_pk_from_sig<S: Sha256>(
     adrs.set_type_and_clear(FORS_TREE);
     adrs.set_keypair(idx_leaf as u32);
 
-    let mut roots = [0u8; K * N];
+    let mut roots = [[0u8; N]; K];
     // base_2b(md, a, k): read A-bit big-endian digits.
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
     let mut pos = 0usize;
-    for i in 0..K {
+    for (i, root) in roots.iter_mut().enumerate() {
         while bits < A as u32 {
             acc = (acc << 8) | md[pos] as u32;
             pos += 1;
@@ -264,16 +313,16 @@ fn fors_pk_from_sig<S: Sha256>(
                 thash::<S>(pk_seed, &adrs, auth, &node)
             };
         }
-        roots[i * N..(i + 1) * N].copy_from_slice(&node);
+        *root = node;
     }
 
     adrs.set_type_and_clear(FORS_ROOTS);
     adrs.set_keypair(idx_leaf as u32);
-    thash::<S>(pk_seed, &adrs, &roots, &[])
+    thash::<S>(pk_seed, &adrs, roots.as_flattened(), &[])
 }
 
 /// `xmss_pkFromSig` (Algorithm 11) with `wots_pkFromSig` (Algorithm 8) inlined.
-fn xmss_pk_from_sig<S: Sha256>(
+fn xmss_pk_from_sig<S: Sha256, const H_PRIME: usize>(
     sig_xmss: &[u8],
     msg: &[u8; N],
     pk_seed: &[u8],
@@ -336,4 +385,6 @@ fn xmss_pk_from_sig<S: Sha256>(
 }
 
 const _: () = assert!(SIG_LEN == 7856);
-const _: () = assert!(K * A == MD_LEN * 8);
+const _: () = assert!(STAGES == 8 && Small::M_LEN == 30);
+const _: () = assert!(FAST_SIG_LEN == 17088);
+const _: () = assert!(FAST_STAGES == 23 && Fast::M_LEN == 34);

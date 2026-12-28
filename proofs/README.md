@@ -43,10 +43,13 @@ embedded data, not about files that might have changed since extraction.
 2. A Python parser consumes the generated Rust subset, including dispatch,
    argument readers, argument order, `finish`, function signatures, scoped
    locals, expressions, state accesses, guards and transfers. Between `finish`
-   and the function call it extracts `signer`, `treasury_pda`, `token_account`
-   and `token2022_account` checks, including mint, owner and decimals where
-   applicable. Token balance and transfer methods are checked against the
-   parameter constraints before normalization. Unknown IDL fields or Rust
+   and the function call it extracts `signer`, `treasury_pda`, `pda`,
+   `token_account`, `token2022_account`, `associated_token` and
+   `associated_token2022` checks, including seed, mint, owner and decimals
+   where applicable. Ordinary and associated accounts retain distinct checks
+   but share balance and transfer methods for the same token program.
+   The parser checks routes, including explicit source ownership by the
+   treasury, before normalization. Unknown IDL fields or Rust
    forms fail the gate, including when invoked by `sustc build --verify`.
    It checks that emitted guard codes occur in IDL order
    and that emitted token operations have the IDL token flag. Dead code may
@@ -58,7 +61,11 @@ embedded data, not about files that might have changed since extraction.
    account checks (including unused constrained parameters); 1–256
    consecutive selectors; declared offset/type pairs for every extracted
    access; and successful statement type checking for every body.
-   `Certified` gives disjoint fields, in-bounds accesses, unique byte selectors,
+   `Signature.accountsOK` checks unique parameters and check targets, address
+   references, plain or signer PDA seeds, plain mints, non-token owners and
+   byte-sized decimals. `Certified.mint_agreement` proves that all checks
+   naming the same mint in one arm agree on program and precision.
+   `Certified` also gives disjoint fields, in-bounds accesses, unique byte selectors,
    and typed execution and SOL accounting for every extracted arm started
    in a well-typed model environment.
 4. Each pair also instantiates `CommitSafe`: a changing V2 contract transaction
@@ -69,13 +76,16 @@ embedded data, not about files that might have changed since extraction.
    specification for every recipient, amount and balance: zero fails guard 0,
    insufficient funds fail, and success pays exactly the specified recipient
    once and debits exactly the requested amount.
-5. `--self-test` includes the examples, test programs and `optimization.sust`.
+5. `--self-test` includes the examples, test programs, `optimization.sust`
+   and `associated.sust` (forward references and mixed token routes).
    It also **bypasses the byte comparison** for mutations of real output.
    Lean must reduce `accepts` to `false` for a wrong state length, selector,
    read offset, write offset, payment amount type, overlapping IDL fields,
    missing signer check, dropped token owner, substituted account check or
-   mismatched Token-2022 decimals.
-   The parser must refuse an unknown check and a mismatched Token-2022 method.
+   mismatched seed, owner or Token-2022 decimals. Mutating **both** signatures
+   identically must still fail for invalid seed, mint or owner roles and
+   conflicting decimals on an unused account. The parser rejects malformed
+   metadata and incompatible balance or transfer methods.
 
 ## V2 state machine
 
@@ -113,7 +123,8 @@ cleanup, stale sessions, failed verification, rotation and cancellation.
   bodies prepend exactly the SOL payments deducted from the initial balance.
   Token moves require abstract permission and funds, preserve unrelated accounts
   and handle self-transfers; token balances are total, readable u64 values.
-  Account loading, ownership, actual CPI outcomes, fees and rent are not proved.
+  Account loading, PDA/ATA derivation, ownership, actual CPI outcomes, fees
+  and rent are not proved.
 - `Fold` proves model constant folding preserves results and errors, including
   whole statements (the total pass keeps an expression on folding failure).
   The shift/mask lemma justifies interpreting unsigned right shifts and low-bit
