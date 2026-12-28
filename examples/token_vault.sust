@@ -1,0 +1,41 @@
+// A vault that holds SPL tokens (USDC, for example) and pays at most `limit`
+// of them per WINDOW seconds.
+//
+// `reserve` is a token account whose owner is this vault's treasury.
+vault TokenVault {
+    const WINDOW: u64 = 24 * 60 * 60
+
+    state {
+        reserve: address,
+        limit: u64,
+        window_start: u64,
+        spent: u64,
+    }
+
+    // Which token account to pay from, and how much per window.
+    guarded fn configure(reserve: address, limit: u64) {
+        self.reserve = reserve
+        self.limit = limit
+    }
+
+    guarded fn pay(to: address, amount: u64) {
+        require amount > 0
+        require amount <= token_balance(self.reserve)
+
+        // A new window starts once the old one is over.
+        if now() - self.window_start >= WINDOW {
+            self.window_start = now()
+            self.spent = 0
+        }
+
+        let total = self.spent + amount
+        require total <= self.limit
+        self.spent = total
+        transfer_token(self.reserve, to, amount)
+    }
+
+    // Move everything to another token account, for a change of keys.
+    guarded fn sweep(to: address) {
+        transfer_token(self.reserve, to, token_balance(self.reserve))
+    }
+}

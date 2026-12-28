@@ -1,0 +1,44 @@
+// Test fixture: every operator of the language, so the end-to-end test can
+// compare what the compiled program computes on chain with the same
+// computation done off chain.
+vault Checks {
+    state {
+        sum: u64,
+        diff: u64,
+        prod: u64,
+        quot: u64,
+        rem: u64,
+        branch: u64,
+        hit: bool,
+        last: address,
+    }
+
+    guarded fn math(a: u64, b: u64) {
+        self.sum = a + b
+        self.diff = a - b
+        self.prod = a * b
+        self.quot = a / b
+        self.rem = a % b
+    }
+
+    guarded fn logic(a: u64, b: u64, c: bool, who: address) {
+        if a < b && c {
+            self.branch = 1
+        } else if a == b || !c {
+            self.branch = 2
+        } else {
+            self.branch = 3
+        }
+        self.hit = (a >= b) != c
+        self.last = who
+    }
+
+    // `&&` stops early: with b == 0 the division is never reached.
+    guarded fn short(a: u64, b: u64) {
+        if b != 0 && a / b >= 2 {
+            self.branch = 10
+        } else {
+            self.branch = 20
+        }
+    }
+}

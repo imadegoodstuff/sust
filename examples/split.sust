@@ -1,0 +1,24 @@
+// Pays two recipients in fixed shares and counts what has been paid.
+vault Split {
+    const FIRST_PERCENT: u64 = 70
+
+    state {
+        paid_out: u64,
+        payouts: u64,
+    }
+
+    guarded fn payout(first: address, second: address, amount: u64) {
+        require first != second
+        require amount >= 100
+        require amount <= balance()
+
+        let first_share = amount * FIRST_PERCENT / 100
+        let second_share = amount - first_share
+
+        transfer(first, first_share)
+        transfer(second, second_share)
+
+        self.paid_out = self.paid_out + amount
+        self.payouts = self.payouts + 1
+    }
+}

@@ -1,0 +1,23 @@
+# Sust for AI agents
+
+> A programming language for Solana vaults. Each entry point requires an SLH-DSA signature. Hosted compilation returns Rust and IDL, not a deployed program.
+
+- Streamable HTTP MCP: https://sust.fly.dev/mcp
+- Machine-readable pricing and asset: https://sust.fly.dev/api/agent-access
+- Language: https://sust.fly.dev/#language
+- Source: https://sust.fly.dev/examples/vault.sust
+- More examples: allowance.sust, split.sust and token_vault.sust under /examples/.
+
+## Workflow
+
+1. Call sust_info and sust_examples with {}. Select an example and edit it as plain text.
+2. Call sust_quote with {"source":"vault V { guarded fn f(a: u64) { require a > 0 } }"} or your edited source. This never charges. tokens counts lexical tokens, not bytes or LLM tokens. Comments, whitespace and EOF do not count.
+3. Use sust_check, sust_fmt or sust_compile with source. Each successful source operation is metered once. Inspect usage.tokens, usage.chargedAtoms and, for prepaid accounts, usage.balanceAtoms. A failed operation costs zero. Reuse the IDL instead of sending source to sust_call_message, sust_build_call or sust_decode_account to avoid recompiling.
+4. Show the user diagnostics or the IDL. Compilation is not execution. Do not sign, transfer funds or deploy without user approval. The public server offers no private key tools.
+
+## Developer billing
+
+- preview: no payment, no API key, and no deposits. Local stdio and local sustc are not billed.
+- prepaid: the developer funds a balance in the configured Solana SPL mint. The client sets Authorization: Bearer <developer key> via its secure HTTP header settings. Never put a key in prompts, tool arguments, URLs or source.
+- Confirm the network genesis, mint and cost against the user's approved policy. Send requestId (a fresh UUID) and maxAtoms (the approved decimal string from costAtoms) with each paid source call. Use the same ID and identical arguments only for a retry. A duplicate receipt charges zero additional atoms. One atom is the smallest unit of the specified mint.
+- POST /api/quote, /api/compile or /api/fmt accepts the same JSON source body. GET /api/balance with authorization returns balanceAtoms and a public deposit memo. Only a human should authorize a top-up. POST /api/deposit with authorization and {"signature":"..."} verifies a finalized transfer. Never infer the recipient or mint from example programs.

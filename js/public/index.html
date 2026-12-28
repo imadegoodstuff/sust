@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sust — A post-quantum programming language for Solana</title>
+  <meta name="description" content="Write guarded Solana programs in Sust. Try the compiler, inspect the generated Rust and IDL, and explore on-chain verification and Lean proofs.">
+  <meta name="theme-color" content="#f5f4ef">
+  <meta property="og:title" content="Sust — A post-quantum language for Solana">
+  <meta property="og:description" content="Edit a vault, compile it with sustc and inspect the generated Rust in your browser.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="/mark.svg?v=2">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Sust for AI agents">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/geist.woff2">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/geist-mono.woff2">
+  <link rel="stylesheet" href="/site.css">
+  <script type="module" src="/site.js"></script>
+  <script type="module" src="/stage.js"></script>
+</head>
+<body id="top">
+  <svg class="sprites" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C9 4 5 4 2 4.5V19c4-.6 7-.5 10 1 3-1.5 6-1.6 10-1V4.5C19 4 15 4 12 6Zm0 0v14"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l14-8z" fill="currentColor"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M4 9a8.5 8.5 0 1 1 0 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><path d="M3 7h18M3 17h18"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="format" viewBox="0 0 24 24"><path d="M4 5h16M9 10h11M9 15h8M4 20h16"/></symbol>
+    <symbol id="braces" viewBox="0 0 24 24"><path d="M9 3C3 3 9 12 3 12c6 0 0 9 6 9m6-18c6 0 0 9 6 9-6 0 0 9-6 9"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8 12l3 3 5-6"/></symbol>
+    <symbol id="cube" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></symbol>
+  </svg>
+  <a href="#try" class="skip">Skip to playground</a>
+  <header>
+    <div class="wrap navbar">
+      <a href="#top" class="logo" aria-label="Sust home"><img src="/mark.svg" alt="" width="31" height="31">Sust</a>
+      <nav id="nav" aria-label="Main">
+        <a href="#try">Playground</a><a href="#language">Language</a><a href="#tests">Benchmarks</a><a href="#proofs">Proofs</a><a href="#mcp">AI agents</a>
+      </nav>
+      <div class="controls">
+        <button class="search" id="find" aria-label="Search site" aria-keyshortcuts="Control+k Meta+k"><svg><use href="#search"/></svg><span>Search</span><kbd id="hotkey">Ctrl K</kbd></button>
+        <a href="#use" class="docs">Docs <svg><use href="#external"/></svg></a>
+        <button id="menu-button" class="icon" aria-label="Toggle navigation" aria-controls="nav" aria-expanded="false"><svg><use href="#menu"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div class="intro" id="story">
+      <div class="stage" data-step="0">
+        <div class="flood" aria-hidden="true"></div>
+        <div class="night" aria-hidden="true"></div>
+        <div class="wrap hero">
+          <div class="assembly" aria-hidden="true">
+            <div class="blueprint"></div>
+            <canvas id="chip"></canvas>
+            <span class="cross nw"></span><span class="cross ne"></span>
+            <span class="cross sw"></span><span class="cross se"></span>
+          </div>
+          <div class="pitch">
+            <div class="scene">
+              <div class="preview"><i></i>Developer preview <span>/</span> v0.1.0</div>
+              <h1>Sust<span aria-hidden="true"></span></h1>
+              <p>A post-quantum programming<br>language for Solana.</p>
+              <div class="actions">
+                <a class="btn primary" href="#try"><svg><use href="#terminal"/></svg>Open playground</a>
+                <a class="btn" href="#mcp">For AI agents <svg><use href="#arrow"/></svg></a>
+              </div>
+            </div>
+            <div class="scene" inert>
+              <div class="preview">02 / Compiler</div>
+              <h2>Guarded<br>by design.</h2>
+              <p>Write <code>guarded fn</code> in Sust. The compiler checks types and emits Rust and a JSON interface.</p>
+              <div class="actions"><a href="#compiler" class="btn primary">Explore sustc <svg><use href="#arrow"/></svg></a></div>
+            </div>
+            <div class="scene" inert>
+              <div class="preview">03 / Runtime</div>
+              <h2>Verify.<br>Then run.</h2>
+              <p>Every call needs an SLH-DSA signature. Solana verifies it on-chain before the function runs.</p>
+              <div class="actions"><a href="#try" class="btn primary">Try the language <svg><use href="#arrow"/></svg></a><a href="#guarded" class="btn">Protocol</a></div>
+            </div>
+          </div>
+          <div class="transport" hidden>
+            <button id="next-scene"><svg><use href="#arrow"/></svg><span>Scroll to explore</span></button>
+            <div class="chapters" role="group" aria-label="Explore Sust">
+              <button aria-pressed="true">01 <span>Source</span></button>
+              <button aria-pressed="false">02 <span>Compiler</span></button>
+              <button aria-pressed="false">03 <span>Runtime</span></button>
+            </div>
+            <button id="motion" aria-label="Disable motion" title="Disable motion"><svg><use href="#pause"/></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="wrap">
+      <section id="try" aria-label="Sust playground">
+        <div class="workbench"><h2>Playground<span>.</span></h2><a href="#use">Read the docs <svg><use href="#external"/></svg></a></div>
+        <div class="ide">
+          <div class="toolbar">
+            <div class="file-select">
+              <img src="/mark.svg" alt="" width="16" height="16">
+              <select id="files" aria-label="Example source file">
+                <option>treasury.sust</option><option>vault.sust</option><option>allowance.sust</option><option>token_vault.sust</option><option>split.sust</option>
+              </select>
+              <svg><use href="#down"/></svg>
+            </div>
+            <div class="tools">
+              <button id="reset-source" title="Reset example" aria-label="Reset example" class="icon"><svg><use href="#reset"/></svg></button>
+              <button id="fmt" aria-label="Format source" title="Format source"><svg><use href="#format"/></svg><span>Format</span></button>
+              <button id="run" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter"><svg><use href="#play"/></svg>Compile <kbd id="compile-key">Ctrl ↵</kbd></button>
+              <button class="icon" id="expand-ide" aria-label="Expand playground" title="Expand playground"><svg><use href="#expand"/></svg></button>
+            </div>
+          </div>
+          <div class="panes">
+            <div class="editor">
+              <div class="gutter" aria-hidden="true"><pre id="lines"></pre></div>
+              <div class="input">
+                <pre id="paint" aria-hidden="true"></pre>
+                <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off" aria-label="Sust source code" aria-describedby="privacy">vault Treasury {
+    state { paid: u64 }
+
+    guarded fn pay(to: address, amount: u64) {
+        require amount > 0
+        require amount &lt;= balance()
+
+        self.paid = self.paid + amount
+        transfer(to, amount)
+    }
+}</textarea>
+              </div>
+            </div>
+            <div class="output">
+              <div class="views" role="group" aria-label="Compiler views">
+                <button data-view="output" aria-pressed="true"><svg><use href="#terminal"/></svg>Output</button>
+                <button data-view="rust" aria-pressed="false">Rust</button>
+                <button data-view="idl" aria-pressed="false">IDL</button>
+                <button data-copy="out" class="icon" aria-label="Copy output" title="Copy output"><svg><use href="#copy"/></svg></button>
+              </div>
+              <pre id="out" tabindex="0">Loading treasury.sust…</pre>
+              <button id="jump" hidden>Go to error <svg><use href="#arrow"/></svg></button>
+            </div>
+          </div>
+          <div class="status">
+            <span role="status" id="state">Loading compiler…</span>
+            <button id="usage" aria-label="Source token usage">Usage</button>
+            <span id="pos">Ln 1, Col 1</span>
+            <button data-copy="src" title="Copy source" aria-label="Copy source"><svg><use href="#copy"/></svg><span>Copy</span></button>
+            <button id="save" title="Download source" aria-label="Download source"><svg><use href="#download"/></svg><span>Download</span></button>
+          </div>
+        </div>
+        <p id="privacy">Compile and Format send source to <code>sustc</code> on this server. No wallet required. Build the <code>.so</code> locally with <a href="#compiler">sustc build ↗</a></p>
+        <noscript>Enable JavaScript for the playground and recorded benchmarks. <a href="/examples/vault.sust">Download vault.sust</a></noscript>
+      </section>
+      <div class="stats" aria-label="Verification highlights">
+        <a href="#tests"><strong data-k="tests.total.cases">—</strong>Signature test cases</a>
+        <a href="#tests"><strong data-k="tests.total.differences">—</strong>Verifier differences</a>
+        <a href="#checks"><strong data-k="passed">—</strong>Local validator checks</a>
+        <a href="#proofs"><strong data-k="proofs.theorems">—</strong>Lean 4 theorems</a>
+      </div>
+
+      <section id="language" class="block">
+        <div class="label">01 / Language</div>
+        <h2>Authorization is part of the syntax.</h2>
+        <p class="lead">A file defines one vault. Its functions all start with <code>guarded fn</code>. The compiler rejects unguarded entry points.</p>
+        <div class="features">
+          <article><svg><use href="#shield"/></svg><h3>Guarded calls</h3><p>The signature binds the program, vault, nonce, function and arguments. A successful call consumes that nonce.</p><a href="#guarded">Call protocol <svg><use href="#arrow"/></svg></a></article>
+          <article><svg><use href="#braces"/></svg><h3>Checked arithmetic</h3><p>Every number is a <code>u64</code>. Overflow, underflow, division by zero or a failed <code>require</code> rolls back the execution transaction.</p><a href="#try" data-file="allowance.sust">Try an allowance <svg><use href="#arrow"/></svg></a></article>
+          <article><svg><use href="#cube"/></svg><h3>Native SOL &amp; SPL</h3><p>Hold SOL and classic SPL tokens in a treasury. Read balances and set spending limits in the same language.</p><a href="#try" data-file="token_vault.sust">Try a token vault <svg><use href="#arrow"/></svg></a></article>
+        </div>
+        <div class="reference">
+          <details id="syntax">
+            <summary>Syntax reference <small>Types, statements &amp; expressions</small></summary>
+            <dl>
+              <dt>u64 · bool · address</dt><dd>Unsigned 64-bit integer, boolean, or 32-byte Solana public key.</dd>
+              <dt>const CAP: u64 = 1_000</dt><dd>Evaluated at compile time. Arithmetic errors stop compilation.</dd>
+              <dt>state { spent: u64, frozen: bool }</dt><dd>Persistent fields start at zero. Read them with <code>self.field</code>.</dd>
+              <dt>guarded fn pay(to: address, amount: u64)</dt><dd>Declare a signed entry point. A vault can have up to 256.</dd>
+              <dt>let x = expr</dt><dd>Bind an immutable local. Shadowing is not allowed.</dd>
+              <dt>self.spent = x</dt><dd>Write a value of the field’s declared type.</dd>
+              <dt>require amount &gt; 0</dt><dd>Reject the call if false. The IDL maps the error to the source line.</dd>
+              <dt>if condition { } else { }</dt><dd>Branch on a boolean. Supports <code>else if</code>.</dd>
+              <dt>transfer(to, amount)</dt><dd>Send lamports from the treasury using the System program.</dd>
+              <dt>transfer_token(from, to, amount)</dt><dd>Transfer base units between classic SPL token accounts. Use token accounts, not wallet addresses.</dd>
+              <dt>now() · balance() · token_balance(account)</dt><dd>Unix seconds, treasury lamports, or token account balance.</dd>
+              <dt>+ - * / %</dt><dd>Checked integer arithmetic. No negative literals.</dd>
+              <dt>== != &lt; &lt;= &gt; &gt;=</dt><dd>Compare like types. Only numbers have ordering. No chaining.</dd>
+              <dt>&amp;&amp; || !</dt><dd>Short-circuit AND and OR, and boolean NOT.</dd>
+              <dt>// comment</dt><dd>Line comments. Semicolons after statements are optional.</dd>
+            </dl>
+          </details>
+          <details id="guarded">
+            <summary>How a guarded call works <small>SLH-DSA-SHA2-128s · FIPS 205</small></summary>
+            <p>A 7,856-byte signature does not fit into a 1,232-byte Solana transaction. The SDK packs instructions together, including the first write with session creation.</p>
+            <dl>
+              <dt>01 &nbsp; OpenSession</dt><dd>Commit to a call hash and the vault’s current nonce. A session holds rent for about 8 KB.</dd>
+              <dt>02 &nbsp; Write</dt><dd>The session authority uploads signature bytes in order.</dd>
+              <dt>03 &nbsp; Verify</dt><dd>Run eight verification stages using <code>sol_sha256</code>, together or across transactions.</dd>
+              <dt>04 &nbsp; Execute</dt><dd>Check the call hash, status, nonce and optional hybrid signer. Increment the nonce, run the function and return session rent on success.</dd>
+            </dl>
+            <p>The 32-byte message uses context <code>sust-v1</code>. The selector occupies one byte; integers are little-endian, booleans are one byte and addresses are 32 bytes.</p>
+            <pre>SHA-256("SUST-V1/call" || program_id || vault || nonce || SHA-256(selector || args))</pre>
+          </details>
+          <details id="compiler">
+            <summary>Compiler pipeline <small>.sust → Rust → sBPF v3</small></summary>
+            <p><code>sustc</code> lexes, parses, resolves names, checks types and folds constants. It emits Rust linked to <code>sust-runtime</code>, then runs <code>cargo build-sbf --arch v3</code>. The IDL describes function selectors, parameters, state layout and errors.</p>
+            <p><span data-k="compiler.lines">—</span> lines of Rust including tests · <span data-k="compiler.dependencies">—</span> compiler dependencies · <span data-k="compiler.unitTests">—</span> unit tests · <span data-k="compiler.rejectedPrograms">—</span> rejection fixtures.</p>
+            <div id="sizes"></div>
+          </details>
+        </div>
+      </section>
+
+      <section id="tests" class="block">
+        <div class="label">02 / Benchmarks</div>
+        <h2>What a call costs.</h2>
+        <p class="lead">Recorded on <code>solana-test-validator</code> 4.1.2. Each bar shows one transaction against the 1,400,000 compute unit limit. Costs vary with the signature.</p>
+        <div class="metrics">
+          <div id="bars"></div>
+          <div class="aside" id="tokens">
+            <span class="label">Local USDC test</span>
+            <h3><span data-k="fork.paid">—</span> USDC transferred</h3>
+            <p>A local validator cloned the mainnet USDC mint. The test supplied <span data-k="fork.held">—</span> units, paid the recipient in <span data-k="fork.pay.transactions">—</span> transactions and rejected the next payment at <code data-k="fork.refused.error">—</code>. No mainnet funds moved.</p>
+            <a href="/fork.json" target="_blank" rel="noopener">Inspect run <svg><use href="#external"/></svg></a>
+          </div>
+        </div>
+        <div class="reference">
+          <details id="costs"><summary>Compute units by instruction</summary><dl id="cu"></dl></details>
+          <details id="checks"><summary>Validator checks <small data-k="passed">—</small></summary><div id="cases"></div></details>
+          <details id="differential"><summary>Differential tests <small>Language &amp; signature verifier</small></summary>
+            <p>The compiled program was compared with an independent JavaScript reference across <span data-k="language.cases">—</span> calls: <span data-k="language.succeeded">—</span> completed, <span data-k="language.overflow">—</span> stopped for overflow and <span data-k="language.divideByZero">—</span> for division by zero. Differences: <span data-k="language.differences">—</span>.</p>
+            <dl id="signature-tests"></dl>
+            <p>The verifier total includes negative cases. The random suite uses 64 damaged copies per signature. <span data-k="tests.acvp.skippedPrehash">—</span> unsupported pre-hash vectors are excluded.</p>
+          </details>
+        </div>
+        <div class="meta"><span id="measured">Loading measurements…</span><a target="_blank" rel="noopener" href="/results.json">Raw results <svg><use href="#external"/></svg></a></div>
+      </section>
+
+      <section id="proofs" class="block split">
+        <div>
+          <div class="label">03 / Formal verification</div>
+          <h2>Checked in Lean 4.</h2>
+          <p class="lead"><span data-k="proofs.theorems">—</span> theorems over a hand-written model of the core language and call protocol. No <code>sorry</code> or added axioms.</p>
+          <p>These proofs do not cover SPL operations, generated Rust, the on-chain verifier or the full compiler. Signature validity is an assumption of the model.</p>
+          <a href="#limits">Security boundaries <svg><use href="#arrow"/></svg></a>
+        </div>
+        <div class="reference proofs">
+          <details open id="exec_sound"><summary>exec_sound</summary><p>In a well-typed environment a checked core statement preserves types or returns a defined error, never a stuck state.</p><a href="/proofs/Lang.lean" target="_blank" rel="noopener">View proof ↗</a></details>
+          <details id="fold_correct"><summary>fold_correct</summary><p>Whenever constant folding succeeds, the result evaluates to the same value or error in every environment.</p><a href="/proofs/Fold.lean" target="_blank" rel="noopener">View proof ↗</a></details>
+          <details id="transfer_exact"><summary>transfer_exact</summary><p>A successful model transfer pays at most the available balance and deducts exactly the amount recorded.</p><a href="/proofs/Lang.lean" target="_blank" rel="noopener">View proof ↗</a></details>
+          <details id="authorized"><summary>authorized</summary><p>Every logged call has a valid signature for its nonce and call hash, regardless of the order of instructions.</p><a href="/proofs/Protocol.lean" target="_blank" rel="noopener">View proof ↗</a></details>
+          <details id="no_replay"><summary>no_replay</summary><p>The executed call log contains no duplicate nonce.</p><a href="/proofs/Protocol.lean" target="_blank" rel="noopener">View proof ↗</a></details>
+          <details id="nothing_without_signature"><summary>nothing_without_signature</summary><p>If the signature predicate never accepts, the execution log remains empty.</p><a href="/proofs/Protocol.lean" target="_blank" rel="noopener">View proof ↗</a></details>
+        </div>
+      </section>
+
+      <section id="use" class="block split">
+        <div>
+          <div class="label">04 / Documentation</div>
+          <h2>From source to Solana.</h2>
+          <p class="lead">Use a project checkout on Linux or WSL with Rust, Node 22+, the Solana CLI and <code>cargo-build-sbf</code>.</p>
+          <p>Start a local validator separately. The CLI uses <code>localhost</code> by default. Use a funded local test payer and keep key files outside the project.</p>
+          <a href="/examples/vault.sust" download>Download vault.sust <svg><use href="#download"/></svg></a>
+        </div>
+        <div class="snippets">
+          <div class="views" role="group" aria-label="Documentation examples">
+            <button data-snippet="build" aria-pressed="true">Build</button><button data-snippet="call">Call</button><button data-snippet="sdk">SDK</button><button data-snippet="verify">Verify</button>
+            <button class="icon" id="copy-doc" data-copy="build" title="Copy example" aria-label="Copy example"><svg><use href="#copy"/></svg></button>
+          </div>
+          <pre id="build"># From the project root
+cargo install --path sustc
+npm ci --prefix js
+sustc fmt examples/vault.sust --check
+sustc check examples/vault.sust
+sustc build examples/vault.sust
+
+# Deploy to a local validator
+solana program deploy -u localhost deploy/vault.so \
+  --program-id deploy/vault-keypair.json</pre>
+          <pre hidden id="call">PROGRAM=$(solana-keygen pubkey deploy/vault-keypair.json)
+KEY="$HOME/sust-test-key.json"
+node js/cli.js keygen --out "$KEY"
+node js/cli.js init --program "$PROGRAM" --key "$KEY"
+
+# Fund the printed treasury, then set RECIPIENT
+node js/cli.js call --program "$PROGRAM" \
+  --idl deploy/vault.json --key "$KEY" \
+  pay to="$RECIPIENT" amount=250_000_000</pre>
+          <pre hidden id="sdk">import { sendCall } from "./js/sdk.js";
+
+// Use an existing vault and a local signer.
+const result = await sendCall(connection, payer, {
+  programId, idl, keys: { publicKey, sign },
+  fn: "pay", args: { to, amount: 250_000_000n }
+});
+console.log(result.signatures);</pre>
+          <pre hidden id="verify"># Compare the deployed program to your build
+node js/cli.js verify-build --url localhost \
+  --program "$(solana-keygen pubkey deploy/vault-keypair.json)" \
+  --so deploy/vault.so
+
+# Reproduce the Lean checks
+bash scripts/lean-setup.sh
+bash scripts/lean-audit.sh</pre>
+        </div>
+      </section>
+      <section class="block split" id="mcp">
+        <div>
+          <div class="label">05 / AI agents</div>
+          <h2>Give your agent a compiler.</h2>
+          <p class="lead">Connect over Streamable HTTP with MCP. Your agent can write, check and compile Sust. Keys and signing stay local.</p>
+          <a href="/llms.txt" target="_blank" rel="noopener">Read the agent guide <svg><use href="#external"/></svg></a>
+          <div class="access"><b>Agent access</b><span id="access-mode">Checking access…</span>
+            <p id="token-info"></p><a href="/api/agent-access" target="_blank" rel="noopener">Access policy ↗</a>
+          </div>
+        </div>
+        <div class="reference">
+          <div class="endpoint"><code id="url">https://sust.fly.dev/mcp</code><button class="icon" data-copy="url" aria-label="Copy endpoint" title="Copy endpoint"><svg><use href="#copy"/></svg></button></div>
+          <div class="snippets agent-config">
+            <div class="views">mcp.json <button class="icon" data-copy="mcp-config" aria-label="Copy MCP config" title="Copy MCP config"><svg><use href="#copy"/></svg></button></div>
+            <pre id="mcp-config">{
+  "mcpServers": {
+    "sust": {
+      "url": "https://sust.fly.dev/mcp"
+    }
+  }
+}</pre>
+          </div>
+          <details><summary>Try a prompt</summary><p id="prompt">Use sust_examples to load vault.sust, explain its guarded function, check it with sust_check and compile it with sust_compile. Show the IDL. Do not sign or submit any transactions.</p><button data-copy="prompt">Copy prompt <svg><use href="#copy"/></svg></button></details>
+          <details><summary>Hosted tools <small>12 tools</small></summary>
+            <p><code>sust_info</code>, <code>sust_quote</code>, <code>sust_examples</code>, <code>sust_check</code>, <code>sust_fmt</code>, <code>sust_compile</code>, <code>sust_vault_address</code>, <code>sust_init_vault</code>, <code>sust_call_message</code>, <code>sust_verify</code>, <code>sust_build_call</code>, <code>sust_decode_account</code></p>
+          </details>
+          <details><summary>Local signing <small>stdio</small></summary><p>Run <code>node js/server.js --stdio</code> with <code>sustc</code> on your PATH. This adds <code>sust_keygen</code> and <code>sust_sign</code> using local key files. Never paste a secret into hosted tools.</p></details>
+        </div>
+      </section>
+      <details id="limits">
+        <summary>Developer preview · Scope &amp; limitations</summary>
+        <p>Unaudited. No mainnet deployment by this project. The displayed measurements are local, not public network results. An upgrade authority can replace a deployed program.</p>
+        <p>Sust supports classic SPL Token and System operations, not Token-2022, arbitrary program calls, loops, helper functions or address literals. Only pure SLH-DSA-SHA2-128s is supported. The Solana fee payer still uses Ed25519.</p>
+        <p>Messages do not bind a cluster. Identical deployments with matching vault, nonce and arguments could accept the same signature across clusters. Use distinct keys and program IDs. The model assumes a correct signature predicate and does not establish cryptographic security.</p>
+      </details>
+      <footer>
+        <a class="logo" href="#top"><img src="/mark.svg" width="25" height="25" alt="">Sust</a>
+        <span>MIT License</span>
+        <a href="#use">Documentation</a><a href="#try">Playground</a><a href="#top">Back to top ↑</a>
+      </footer>
+    </div>
+  </main>
+  <dialog id="account" aria-label="Developer usage">
+    <div class="toolbar">Developer usage<button class="icon" aria-label="Close usage" id="close-usage"><svg><use href="#close"/></svg></button></div>
+    <div class="account-body">
+      <p>Each identifier, number, operator and punctuation mark counts as one Sust source token. Spaces and comments are free. Only successful hosted operations count.</p>
+      <p id="estimate" role="status"></p>
+      <div id="prepaid" hidden>
+        <p>Use a Sust developer key, never a wallet private key. Save it securely before funding. This page keeps it only until reload.</p>
+        <input id="developer-key" type="password" placeholder="sust_…" aria-label="Sust developer key" autocomplete="off">
+        <div class="key-actions"><button id="new-key">Generate</button><button data-copy="developer-key">Copy key</button><button id="balance">Load balance</button></div>
+        <div id="fund" hidden>
+          <p id="fund-info"></p>
+          <input id="deposit-id" aria-label="Finalized deposit transaction signature" placeholder="Finalized transaction signature">
+          <button id="deposit">Verify deposit</button>
+        </div>
+        <p id="credit" role="status"></p>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="proof-reader" aria-label="Lean proof source">
+    <div class="toolbar">
+      <strong id="proof-title"></strong>
+      <a id="raw-proof" target="_blank" rel="noopener">Full file ↗</a>
+      <button class="icon" aria-label="Close proof"><svg><use href="#close"/></svg></button>
+    </div>
+    <pre id="proof-code" tabindex="0"></pre>
+  </dialog>
+  <dialog id="palette" aria-label="Site search">
+    <div class="query"><svg><use href="#search"/></svg><input type="search" aria-label="Search" autocomplete="off" placeholder="Search docs, examples and tools…" autofocus><button class="icon" aria-label="Close search"><svg><use href="#close"/></svg></button></div>
+    <div id="matches"></div>
+  </dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>

@@ -1,0 +1,31 @@
+// Test fixture: examples/allowance.sust with a 45-second window and a small
+// limit, so the end-to-end test can watch a window expire.
+vault AllowanceFast {
+    const WINDOW: u64 = 45
+    const LIMIT: u64 = 1_000_000
+
+    state {
+        window_start: u64,
+        spent: u64,
+        frozen: bool,
+    }
+
+    guarded fn spend(to: address, amount: u64) {
+        require !self.frozen
+        require amount > 0
+
+        if now() - self.window_start >= WINDOW {
+            self.window_start = now()
+            self.spent = 0
+        }
+
+        let total = self.spent + amount
+        require total <= LIMIT
+        self.spent = total
+        transfer(to, amount)
+    }
+
+    guarded fn set_frozen(frozen: bool) {
+        self.frozen = frozen
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "sust-difftest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Differential tests: sust-slh against RustCrypto slh-dsa and the NIST ACVP vectors"
+publish = false
+
+[dependencies]
+sust-slh = { path = "../crates/sust-slh" }
+slh-dsa = "0.2"
+sha2 = "0.10"
+rayon = "1.10"
+rand = "0.10"
+hex = "0.4"
+serde_json = "1"

@@ -1,0 +1,318 @@
+{
+  "measuredAt": "2026-12-28T00:56:47.335Z",
+  "examples": [
+    {
+      "file": "allowance.sust",
+      "lines": 32,
+      "bytes": 94656,
+      "functions": [
+        "spend",
+        "set_frozen"
+      ]
+    },
+    {
+      "file": "split.sust",
+      "lines": 24,
+      "bytes": 93952,
+      "functions": [
+        "payout"
+      ]
+    },
+    {
+      "file": "token_vault.sust",
+      "lines": 41,
+      "bytes": 99152,
+      "functions": [
+        "configure",
+        "pay",
+        "sweep"
+      ]
+    },
+    {
+      "file": "vault.sust",
+      "lines": 7,
+      "bytes": 91496,
+      "functions": [
+        "pay"
+      ]
+    }
+  ],
+  "compiler": {
+    "lines": 1979,
+    "dependencies": 0,
+    "unitTests": 14,
+    "rejectedPrograms": 50
+  },
+  "cu": {
+    "initVault": 14529,
+    "openSession": 7404,
+    "write": [
+      927,
+      927,
+      927,
+      927,
+      927,
+      927,
+      927,
+      935
+    ],
+    "verifyStages": [
+      40693,
+      48107,
+      56565,
+      56564,
+      62205,
+      53745,
+      53745,
+      56964
+    ],
+    "execute": 5999,
+    "verifyTotal": 428588,
+    "callTotal": 449415,
+    "callTransactions": 18,
+    "verifySingleTransaction": 398557,
+    "verifyAndExecute": 424284,
+    "minCallTransactions": 10,
+    "allowanceSpend": 441817,
+    "splitPayout": 418341,
+    "tokenPay": 437131
+  },
+  "call": {
+    "vaultPay": {
+      "transactions": 8,
+      "ms": 3822,
+      "lastCu": 422423
+    },
+    "tokenConfigure": {
+      "transactions": 9,
+      "ms": 4271
+    },
+    "tokenPay": {
+      "transactions": 9,
+      "ms": 4675,
+      "lastCu": 437131
+    }
+  },
+  "cli": {
+    "transactions": 8,
+    "seconds": 4.1
+  },
+  "proofs": {
+    "theorems": 27,
+    "lines": 1008
+  },
+  "fork": {
+    "mode": "fork",
+    "rpc": "http://127.0.0.1:18899",
+    "program": "2SN8jxw7VQ7fnHYZ8Rk2AiXgC36b4NYnkJ7xZYAF54oV",
+    "vault": "BowpkAeRLqJw9zRa7rnaxMxAKGtrrdrEf9cnvsfnKF9M",
+    "treasury": "768zB6QiRPuNAJq7s9r1rdREuN4vdyEXXKVRaNtBoeWo",
+    "transactions": {
+      "configure": "2VSxhJ77vNECJAqi3CbDccXrntc22M5APmcMRPY5TFifiangv2GLAKFPyWaTfQ4Noc6T1caqWYRMqQMwSYR5VshM",
+      "pay": "x2KicMCLrMfuB93oqjvd8EnMmukxWm3c1pNG1paamXDccNrGNGkXcZQBPvyMAXaw1yPENfGgY7BiHbSBoFTTKoh"
+    },
+    "mint": {
+      "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "what": "USDC, the account cloned from mainnet",
+      "supply": "7703464431696013"
+    },
+    "reserve": "4XnMaZ5YDhrQVkeErwuqkjJofwfX69haraYN9rZk6sUZ",
+    "recipient": "4dLicRkyHxeeXxD6R7bUfN9M6hfGdMhJBLqeRy6HFgKK",
+    "before": {
+      "reserve": "1000000000",
+      "recipient": "0"
+    },
+    "pay": {
+      "transactions": 9,
+      "seconds": 4.265
+    },
+    "refused": {
+      "call": "pay 400 more, over the limit of 500 per day",
+      "error": "require:32"
+    },
+    "after": {
+      "reserve": "875000000",
+      "recipient": "125000000"
+    },
+    "ranAt": "2026-12-28T00:56:35.184Z"
+  },
+  "devnet": null,
+  "tokenChecks": [
+    {
+      "name": "sendCall: one function call does the whole sequence, in fewer transactions",
+      "pass": true,
+      "detail": "pay of vault.sust: 8 transactions, 3822 ms, last one 422423 CU"
+    },
+    {
+      "name": "tokens: transfer_token pays from the treasury's token account",
+      "pass": true,
+      "detail": "400,000 of 1,000,000 moved by the SPL Token program; 9 transactions, last one 437131 CU"
+    },
+    {
+      "name": "tokens: token_balance and the limit are checked on chain",
+      "pass": true,
+      "detail": "600,001 of 600,000 held: rejected with require:21; over the limit: rejected with require:27; token_balance reads 300,000"
+    },
+    {
+      "name": "tokens: a token account the treasury does not own cannot be moved",
+      "pass": true,
+      "detail": "refused by the SPL Token program (rejected with token:0x4, owner does not match)"
+    },
+    {
+      "name": "tokens: an account that is not a token account is refused",
+      "pass": true,
+      "detail": "token_balance: rejected with NotTokenAccount; transfer_token to a wallet address: rejected with NotTokenAccount"
+    },
+    {
+      "name": "tokens: sweep moves the whole balance",
+      "pass": true,
+      "detail": "reserve 300,000 -> 0, recipient holds all 1,000,000"
+    }
+  ],
+  "attacks": [
+    {
+      "name": "valid signature runs the function",
+      "pass": true,
+      "detail": "funds moved, nonce 0 -> 1, session closed"
+    },
+    {
+      "name": "replay: the spent signature is rejected for the next nonce",
+      "pass": true,
+      "detail": "verifier says failed, Execute rejected with WrongStatus"
+    },
+    {
+      "name": "a stranger cannot write to someone else's session",
+      "pass": true,
+      "detail": "rejected with WrongAuthority"
+    },
+    {
+      "name": "writes must arrive in order",
+      "pass": true,
+      "detail": "rejected with OutOfOrderWrite"
+    },
+    {
+      "name": "Execute before verification is refused",
+      "pass": true,
+      "detail": "rejected with WrongStatus"
+    },
+    {
+      "name": "a signature with one flipped bit fails",
+      "pass": true,
+      "detail": "status failed"
+    },
+    {
+      "name": "a signature for other arguments fails",
+      "pass": true,
+      "detail": "status failed"
+    },
+    {
+      "name": "a signature by another key fails",
+      "pass": true,
+      "detail": "status failed"
+    },
+    {
+      "name": "a signature for another program's vault fails",
+      "pass": true,
+      "detail": "status failed"
+    },
+    {
+      "name": "the arguments cannot be changed at Execute",
+      "pass": true,
+      "detail": "rejected with WrongCall"
+    },
+    {
+      "name": "two verified sessions for one nonce: only the first executes",
+      "pass": true,
+      "detail": "paid once, second rejected with StaleNonce"
+    },
+    {
+      "name": "a vault address cannot be claimed with other keys",
+      "pass": true,
+      "detail": "rejected with WrongAddress"
+    },
+    {
+      "name": "hybrid vault needs the ed25519 signature as well",
+      "pass": true,
+      "detail": "without it: rejected with HybridSignerMissing; with it: paid"
+    },
+    {
+      "name": "Verify and Execute fit together in one transaction",
+      "pass": true,
+      "detail": "424284 CU; a call is then 10 transactions"
+    }
+  ],
+  "languageChecks": [
+    {
+      "name": "vault.sust: a failed require stops the call and changes nothing",
+      "pass": true,
+      "detail": "rejected with require:4 (the line of 'require amount > 0')"
+    },
+    {
+      "name": "vault.sust: transfer cannot pay more than the treasury holds",
+      "pass": true,
+      "detail": "rejected by the System program, treasury unchanged"
+    },
+    {
+      "name": "allowance: state persists and the limit holds across calls",
+      "pass": true,
+      "detail": "900,000 ok; +100,001 rejected with require:23; +100,000 ok (exactly LIMIT)"
+    },
+    {
+      "name": "allowance: now() opens a new window when the old one is over",
+      "pass": true,
+      "detail": "limit reached, then after the 45 s window: spent reset to 400,000"
+    },
+    {
+      "name": "allowance: a bool in state switches a function off and on",
+      "pass": true,
+      "detail": "frozen: rejected with require:14; unfrozen: paid"
+    },
+    {
+      "name": "split: two transfers and two counters in one call",
+      "pass": true,
+      "detail": "70/30 of 10,000,001 = 7,000,000 + 3,000,001; more than balance(): rejected with require:13"
+    },
+    {
+      "name": "a function is called only with its own arguments",
+      "pass": true,
+      "detail": "one byte too many: rejected with BadArguments"
+    }
+  ],
+  "language": {
+    "cases": 150,
+    "succeeded": 130,
+    "overflow": 9,
+    "divideByZero": 11,
+    "differences": 0
+  },
+  "tests": {
+    "acvp": {
+      "cases": 56,
+      "wrong": 0,
+      "skippedPrehash": 38
+    },
+    "random": {
+      "signatures": 20000,
+      "cases": 1300000,
+      "differences": 0
+    },
+    "rustcryptoToNoble": {
+      "cases": 500,
+      "differences": 0
+    },
+    "nobleToRust": {
+      "cases": 100,
+      "differences": 0
+    },
+    "onChain": {
+      "cases": 200,
+      "accepted": 50,
+      "rejected": 150,
+      "differences": 0
+    },
+    "total": {
+      "cases": 1300856,
+      "differences": 0
+    }
+  }
+}

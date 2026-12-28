@@ -1,0 +1,4 @@
+export: wrote 500 signatures to /tmp/tmp.hv4CYOIpPa/rustcrypto.json
+interop verify: cases=500 rejected_by_noble=0
+interop make: wrote 100 cases to /tmp/tmp.hv4CYOIpPa/noble.json, 20 valid
+check: cases=100 accepted=20 rejected=80 differences=0

@@ -1,0 +1,7 @@
+// The smallest useful program: SOL that moves only with a post-quantum signature.
+vault Vault {
+    guarded fn pay(to: address, amount: u64) {
+        require amount > 0
+        transfer(to, amount)
+    }
+}

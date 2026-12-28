@@ -1,0 +1,10 @@
+# Only what the Dockerfile copies.
+*
+!sustc
+!examples
+!proofs/Sust/*.lean
+!js
+js/node_modules
+js/bin
+js/e2e-results.json
+js/*.log

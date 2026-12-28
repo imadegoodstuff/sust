@@ -1,0 +1,56 @@
+{
+  "mode": "fork",
+  "rpc": "http://127.0.0.1:18899",
+  "program": "2SN8jxw7VQ7fnHYZ8Rk2AiXgC36b4NYnkJ7xZYAF54oV",
+  "vault": "BowpkAeRLqJw9zRa7rnaxMxAKGtrrdrEf9cnvsfnKF9M",
+  "treasury": "768zB6QiRPuNAJq7s9r1rdREuN4vdyEXXKVRaNtBoeWo",
+  "transactions": {
+    "initVault": "5kuPQeQkZawh55Jai8onMdUVNXzrwBu9yH2XX4wbA1mAVTAnYUPepJsTA1sVrEZyXCVGzo5uu6KSCBLVXerb28ki",
+    "configure": [
+      "3CRfL42Q41hvqXKMRCFr4po8tFTgE2XuCpkUg6DaEcTuDCADDQdcqE65axzAcaWm1US2ANBubVe8ZWfuTnZ7e3ZS",
+      "Ez2sCHsjiZEnnwaX7ssh7P3E32rQM26Lhi2jKCVdccYwY6AMr6x6mLv72bYiYM31cB2VrxeaAoRw2cRCw3rpzds",
+      "4teWjCQiVWwpr52bfyLcbbvTs6g6uQx2LkmwufVpWJjcKjxkzSPJpkdb7Knm7xHkUEezJm5ukTJAGdHKwycRYW48",
+      "38H4gWDWPizE8aph3HYECBTzBBHjPtCqnkq6iXqeiomGksvrgooqcuX1e51pAULHu627fFJXGd77Ey5THpPj43U6",
+      "54j7drxdGW3rBHK75Jn7vG6MR8GGXKWGxWsea3PYP2bfkif8jXTZqwnkWxJuux9FHeDks6E6KbDC689KXXkCbyST",
+      "33nxueeCPqVFtTfUT3WMindrKv83faizGhurvKKn1gnD3ZvJtpeFbodfA1DkYRJY7mVw48XXFSJHz7gxfEzQZShg",
+      "4miTnhMs5aJCy5FfDppFQjruxfHzCRKJxrdhaYTcbknNb25SCTBNwq9TMnRrcFHS4dFaEYsWeWvPunekjds6kygE",
+      "5wtmEZd91khQCccLJnnEyLcnFPxDyXisRLdgvsDvoiqnafmjR9vSYjgYedPUebJJ4DG4yTwevRMei7CWLsWE4QBR",
+      "2VSxhJ77vNECJAqi3CbDccXrntc22M5APmcMRPY5TFifiangv2GLAKFPyWaTfQ4Noc6T1caqWYRMqQMwSYR5VshM"
+    ],
+    "pay": [
+      "5J2GtUxPZEVjw2U6q7BhWkA3WUgYSavSt8NKakeqsdBiLNn4skNBQXwZGBQgaQTkB4SL5bZFLmho2nFcyaZ8YEMa",
+      "bPZnFYBU8sMzVYQDGNv73iWNnzRjFoyhoDnL3RZQHXAqjw6MvTED16oQneBHeLttENcB3S1jb2QTWsyP5zzegsz",
+      "2NXpHNg7zhis7sanDMNMFYPMLYjWDeTVRUeeryBpTndpCzGqUd7LFvkjAZLtUk53AVxxBGj2iKzcjM3Bm4dqWR4k",
+      "Y6tE3eA94MW96avLxEnyzcWThpt3ueg7faNfihyvoy4gYA2xNhMVgyvF4wcPjjxxtxaAjG7epeJj2xChkxw1qDD",
+      "5o9XLtAdpW6RxuaPRtsLkAc1iHuKKWuB1b4TKSvkv4HN6j4YytGjo2CjyRmGeXVbLow5VNxFbhx4fB4gCFQeP7YE",
+      "2wW5d89Z7XxRZcj88QK1xenn65T3AVsie1tv8xuqZUWS5H6kUt4VCHrgP9EAt2GnxbMKvtfJ8PtZzFRy9iU5X2X5",
+      "37DtsLTC93NRtyx3gtg5whRLxvYeBDsTbGkZQSV2yRwUysyTphTr9HS2UFSzinZJ8zmGsf5VL1ytmvunVAaWH8Dk",
+      "4sR9xALkgmMqwdE2zQjnjoYhbcPnnMbxQ4vVvBpPcnXdMm1kbx1BJRiPiLfjdgs1uYouVPgVinQJ1ESjnYEC9f2n",
+      "x2KicMCLrMfuB93oqjvd8EnMmukxWm3c1pNG1paamXDccNrGNGkXcZQBPvyMAXaw1yPENfGgY7BiHbSBoFTTKoh"
+    ]
+  },
+  "mint": {
+    "address": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "what": "USDC, the account cloned from mainnet",
+    "supply": "7703464431696013"
+  },
+  "reserve": "4XnMaZ5YDhrQVkeErwuqkjJofwfX69haraYN9rZk6sUZ",
+  "recipient": "4dLicRkyHxeeXxD6R7bUfN9M6hfGdMhJBLqeRy6HFgKK",
+  "before": {
+    "reserve": "1000000000",
+    "recipient": "0"
+  },
+  "pay": {
+    "transactions": 9,
+    "seconds": 4.265
+  },
+  "refused": {
+    "call": "pay 400 more, over the limit of 500 per day",
+    "error": "require:32"
+  },
+  "after": {
+    "reserve": "875000000",
+    "recipient": "125000000"
+  },
+  "ranAt": "2026-12-28T00:56:35.184Z"
+}

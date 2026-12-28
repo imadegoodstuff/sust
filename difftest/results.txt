@@ -1,0 +1,3 @@
+2026-12-27T21:15:12Z
+acvp: cases=56 sust_wrong=0 rustcrypto_wrong=0 skipped_prehash=38
+random: signatures=20000 cases=1300000 accepted=20000 rejected=1280000 differences=0 threads=12 seconds=475.3

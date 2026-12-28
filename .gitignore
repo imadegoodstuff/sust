@@ -1,0 +1,40 @@
+# Rust
+/target
+Cargo.lock.bak
+
+# Built program and its keypair (the keypair is a secret)
+/deploy
+
+# Node
+node_modules
+npm-debug.log*
+
+# Downloaded NIST vectors (scripts/fetch-acvp.sh), about 70 MB
+/difftest/vectors
+
+# Local results that feed js/public/results.json
+/js/e2e-results.json
+/js/*.log
+
+# Copies made by js/build-results.js and scripts/site-local.sh
+/js/public/examples
+/js/bin
+
+# Lean build output
+/proofs/.lake
+
+# Fly
+.fly
+
+# Editors and OS
+.DS_Store
+*.swp
+.idea
+.vscode
+
+# Machine-specific WSL wrapper
+scripts/w.sh
+
+# The devnet test vault's key
+/js/.devnet-key.json
+/proofs/audit.log

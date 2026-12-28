@@ -1,0 +1,13 @@
+[package]
+name = "sustc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "The Sust compiler: .sust source to a Solana program"
+
+[[bin]]
+name = "sustc"
+path = "src/main.rs"
+
+# No dependencies: the compiler is the standard library and this crate.
+[dependencies]

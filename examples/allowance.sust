@@ -1,0 +1,32 @@
+// A vault with a spending limit: at most LIMIT lamports per WINDOW seconds,
+// and a switch that stops all spending.
+vault Allowance {
+    const WINDOW: u64 = 24 * 60 * 60
+    const LIMIT: u64 = 2 * 1_000_000_000
+
+    state {
+        window_start: u64,
+        spent: u64,
+        frozen: bool,
+    }
+
+    guarded fn spend(to: address, amount: u64) {
+        require !self.frozen
+        require amount > 0
+
+        // A new window starts once the old one is over.
+        if now() - self.window_start >= WINDOW {
+            self.window_start = now()
+            self.spent = 0
+        }
+
+        let total = self.spent + amount
+        require total <= LIMIT
+        self.spent = total
+        transfer(to, amount)
+    }
+
+    guarded fn set_frozen(frozen: bool) {
+        self.frozen = frozen
+    }
+}

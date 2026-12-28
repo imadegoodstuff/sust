@@ -1,0 +1,44 @@
+// examples/token_vault.sust with a window short enough to test, and two
+// functions that take the token accounts as arguments.
+vault TokenFast {
+    const WINDOW: u64 = 45
+
+    state {
+        reserve: address,
+        limit: u64,
+        window_start: u64,
+        spent: u64,
+        seen: u64,
+    }
+
+    guarded fn configure(reserve: address, limit: u64) {
+        self.reserve = reserve
+        self.limit = limit
+    }
+
+    guarded fn pay(to: address, amount: u64) {
+        require amount > 0
+        require amount <= token_balance(self.reserve)
+        if now() - self.window_start >= WINDOW {
+            self.window_start = now()
+            self.spent = 0
+        }
+        let total = self.spent + amount
+        require total <= self.limit
+        self.spent = total
+        transfer_token(self.reserve, to, amount)
+    }
+
+    guarded fn sweep(to: address) {
+        transfer_token(self.reserve, to, token_balance(self.reserve))
+    }
+
+    // Any source: the Token program decides whether the treasury may move it.
+    guarded fn move_from(from: address, to: address, amount: u64) {
+        transfer_token(from, to, amount)
+    }
+
+    guarded fn look(account: address) {
+        self.seen = token_balance(account)
+    }
+}
