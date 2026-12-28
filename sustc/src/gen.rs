@@ -3,7 +3,12 @@
 
 use crate::check::{Function, Op, Program, Val};
 use crate::parse::{BinOp, Type};
+use std::collections::HashMap;
 use std::fmt::Write;
+
+#[path = "solana.rs"]
+mod solana;
+pub use solana::solana_idl;
 
 fn rust_type(t: Type) -> &'static str {
     match t {
@@ -95,34 +100,54 @@ pub fn rust(program: &Program, source_name: &str) -> String {
 fn function(o: &mut String, f: &Function) {
     let params: String = f.params.iter().map(|(n, t)| format!(", p_{n}: {}", rust_type(*t))).collect();
     let _ = writeln!(o, "fn f_{}(cx: &mut Call{params}) -> ProgramResult {{", f.name);
-    block(o, &f.body, 1);
+    block(o, &f.body, 1, &mut HashMap::new());
     o.push_str("    Ok(())\n}\n");
 }
 
-fn block(o: &mut String, ops: &[Op], depth: usize) {
+// Propagate only literals and copies of immutable bindings. In particular, a
+// local initialized from a read is a snapshot, not a recipe to repeat the read.
+type Copies<'a> = HashMap<&'a str, Val>;
+
+fn block<'a>(o: &mut String, ops: &'a [Op], depth: usize, copies: &mut Copies<'a>) {
     let pad = "    ".repeat(depth);
+    let mut declared = Vec::new();
     for op in ops {
         match op {
             Op::Let { name, ty, value } => {
-                let _ = writeln!(o, "{pad}let l_{name}: {} = {};", rust_type(*ty), val(value));
+                let value = fold(value, copies);
+                if matches!(value, Val::Int(_) | Val::Bool(_) | Val::Param(_) | Val::Local(_)) {
+                    copies.insert(name, value);
+                    declared.push(name.as_str());
+                } else {
+                    let _ = writeln!(o, "{pad}let l_{name}: {} = {};", rust_type(*ty), val(&value));
+                }
             }
             Op::Set { offset, ty, value } => {
                 // The value is computed before the vault's data is borrowed for writing.
-                let _ = writeln!(o, "{pad}{{ let v = {}; cx.set_{}({offset}, v)?; }}", val(value), ty.name());
+                let _ = writeln!(o, "{pad}{{ let v = {}; cx.set_{}({offset}, v)?; }}", val(&fold(value, copies)), ty.name());
             }
             Op::Require { cond, code } => {
+                let cond = fold(cond, copies);
+                if matches!(cond, Val::Bool(true)) {
+                    continue;
+                }
                 // A bool expression is printed as a name, a call or in
                 // parentheses, so `!` applies to all of it.
-                let _ = writeln!(o, "{pad}if !{} {{ return Err(sust_runtime::require_failed({code})); }}", val(cond));
+                let _ = writeln!(o, "{pad}if !{} {{ return Err(sust_runtime::require_failed({code})); }}", val(&cond));
             }
             Op::If { cond, then, els } => {
-                let _ = writeln!(o, "{pad}if {} {{", val(cond));
-                block(o, then, depth + 1);
+                let cond = fold(cond, copies);
+                if let Val::Bool(b) = cond {
+                    block(o, if b { then } else { els }, depth, copies);
+                    continue;
+                }
+                let _ = writeln!(o, "{pad}if {} {{", val(&cond));
+                block(o, then, depth + 1, copies);
                 if els.is_empty() {
                     let _ = writeln!(o, "{pad}}}");
                 } else {
                     let _ = writeln!(o, "{pad}}} else {{");
-                    block(o, els, depth + 1);
+                    block(o, els, depth + 1, copies);
                     let _ = writeln!(o, "{pad}}}");
                 }
             }
@@ -130,21 +155,100 @@ fn block(o: &mut String, ops: &[Op], depth: usize) {
                 let _ = writeln!(
                     o,
                     "{pad}{{ let to = {}; let amount = {}; cx.transfer(&to, amount)?; }}",
-                    val(to),
-                    val(amount)
+                    val(&fold(to, copies)),
+                    val(&fold(amount, copies))
                 );
             }
             Op::TransferToken { from, to, amount } => {
                 let _ = writeln!(
                     o,
                     "{pad}{{ let from = {}; let to = {}; let amount = {}; cx.transfer_token(&from, &to, amount)?; }}",
-                    val(from),
-                    val(to),
-                    val(amount)
+                    val(&fold(from, copies)),
+                    val(&fold(to, copies)),
+                    val(&fold(amount, copies))
                 );
             }
         }
     }
+    // The checker forbids shadowing, but sibling blocks can reuse a name.
+    for name in declared {
+        copies.remove(name);
+    }
+}
+
+/// Simplify the checked IR without mutating it or changing the Sust IDL.
+/// Never move an expression across another one, even if its result is unused.
+fn fold(v: &Val, copies: &Copies) -> Val {
+    use Val::*;
+    match v {
+        Int(n) => Int(*n),
+        Bool(b) => Bool(*b),
+        Param(n) => Param(n.clone()),
+        Local(n) => match copies.get(n.as_str()) {
+            Some(Int(x)) => Int(*x),
+            Some(Bool(x)) => Bool(*x),
+            Some(Param(x)) => Param(x.clone()),
+            Some(Local(x)) => Local(x.clone()),
+            None => Local(n.clone()),
+            _ => unreachable!("only immutable copies are propagated"),
+        },
+        State { offset, ty } => State { offset: *offset, ty: *ty },
+        Now => Now,
+        Balance => Balance,
+        TokenBalance(a) => TokenBalance(Box::new(fold(a, copies))),
+        Not(a) => match fold(a, copies) {
+            Bool(b) => Bool(!b),
+            Not(x) => *x,
+            a => Not(Box::new(a)),
+        },
+        Binary(op, a, b) => {
+            let a = fold(a, copies);
+            match (op, &a) {
+                (BinOp::And, Bool(false)) | (BinOp::Or, Bool(true)) => a,
+                (BinOp::And, Bool(true)) | (BinOp::Or, Bool(false)) => fold(b, copies),
+                _ => binary(*op, a, fold(b, copies)),
+            }
+        }
+    }
+}
+
+fn binary(op: BinOp, a: Val, b: Val) -> Val {
+    use BinOp::*;
+    use Val::*;
+    match (op, &a, &b) {
+        (Add, Int(0), _) | (Mul, Int(1), _) => return b,
+        (Add | Sub, _, Int(0)) | (Mul | Div, _, Int(1)) => return a,
+        (And, _, Bool(true)) | (Or, _, Bool(false)) => return a,
+        // Absorbing constants must not discard a checked operation or read.
+        (Mul, Param(_) | Local(_), Int(0)) | (Mul, Int(0), Param(_) | Local(_))
+        | (Rem, Param(_) | Local(_), Int(1)) => return Int(0),
+        (And, Param(_) | Local(_), Bool(false)) | (Or, Param(_) | Local(_), Bool(true)) => return b,
+        (Eq, Bool(x), Bool(y)) => return Bool(x == y),
+        (Ne, Bool(x), Bool(y)) => return Bool(x != y),
+        (_, Int(x), Int(y)) => {
+            let n = match op {
+                Add => x.checked_add(*y),
+                Sub => x.checked_sub(*y),
+                Mul => x.checked_mul(*y),
+                Div => x.checked_div(*y),
+                Rem => x.checked_rem(*y),
+                Eq => return Bool(x == y),
+                Ne => return Bool(x != y),
+                Lt => return Bool(x < y),
+                Le => return Bool(x <= y),
+                Gt => return Bool(x > y),
+                Ge => return Bool(x >= y),
+                And | Or => unreachable!("checked integer operands"),
+            };
+            if let Some(n) = n {
+                return Int(n);
+            }
+            // An error exposed by propagation still belongs at the original
+            // runtime evaluation point (possibly behind a short circuit).
+        }
+        _ => {}
+    }
+    Binary(op, Box::new(a), Box::new(b))
 }
 
 /// Operands are evaluated left to right; `&&` and `||` stop early, as in the source.
@@ -160,6 +264,17 @@ fn val(v: &Val) -> String {
         Val::TokenBalance(account) => format!("cx.token_balance(&({}))?", val(account)),
         Val::Not(inner) => format!("(!{})", val(inner)),
         Val::Binary(op, a, b) => {
+            // An unsigned power-of-two divisor cannot fail. Evaluate even a
+            // fallible numerator exactly once, including for remainder by 1.
+            if let Val::Int(d) = **b {
+                if d.is_power_of_two() {
+                    match op {
+                        BinOp::Div => return format!("({} >> {})", val(a), d.trailing_zeros()),
+                        BinOp::Rem => return format!("({} & {}u64)", val(a), d - 1),
+                        _ => {}
+                    }
+                }
+            }
             let (a, b) = (val(a), val(b));
             match op {
                 BinOp::Add => format!("sust_runtime::add({a}, {b})?"),
@@ -228,4 +343,68 @@ pub fn idl(program: &Program) -> String {
     o.push_str(if program.requires.is_empty() { "]\n" } else { "\n  ]\n" });
     o.push_str("}\n");
     o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn program(body: &str) -> Program {
+        crate::compile(&format!(
+            "vault V {{ state {{ n: u64, on: bool }} guarded fn f(a: u64, b: bool, c: address) {{ {body} }} }}"
+        )).unwrap()
+    }
+
+    #[test]
+    fn fold_copies_in_scope_without_renumbering_guards() {
+        let p = program(
+            "let k = 4 let d = k + k let x = a * 1 + 0
+             require d == 8
+             if d < 9 { let t = x / d self.n = t } else { transfer(c, a) }
+             if b { let y = x % d self.n = y } else { let y = 1 self.n = y }
+             require b",
+        );
+        let before = idl(&p);
+        let code = rust(&p, "t");
+        assert!(!code.contains("let l_k") && !code.contains("cx.transfer("));
+        assert!(code.contains("(p_a >> 3)") && code.contains("(p_a & 7u64)"));
+        assert!(code.contains("let v = 1u64"));
+        assert!(!code.contains("require_failed(0)") && code.contains("require_failed(1)"));
+        assert_eq!(before, idl(&p));
+        assert_eq!(p.requires.len(), 2);
+    }
+
+    #[test]
+    fn only_skip_operands_the_source_skips() {
+        let code = rust(&program(
+            "let z = 0 let m = 18446744073709551615
+             require true || now() == 0
+             if false && self.on { transfer(c, a) }
+             let unused = (m + 1) * 0
+             require b || 1 / z > 0
+             require token_balance(c) > 0 || true
+             if self.on && false { self.n = 2 }
+             let r = (a % z) % 1",
+        ), "t");
+        assert!(!code.contains("cx.now") && !code.contains("cx.transfer("));
+        assert!(code.contains("sust_runtime::add(18446744073709551615u64, 1u64)?"));
+        assert!(code.contains("p_b || (sust_runtime::div(1u64, 0u64)?"));
+        assert!(code.contains("cx.token_balance(&(p_c))?"));
+        assert!(code.contains("cx.get_bool(8)?"));
+        assert!(code.contains("sust_runtime::rem(p_a, 0u64)?"));
+    }
+
+    #[test]
+    fn copies_retain_snapshots_across_writes_and_transfers() {
+        let code = rust(&program(
+            "let old = self.n let x = old self.n = a
+             let funds = balance() let y = funds transfer(c, x)
+             require balance() < y self.n = x",
+        ), "t");
+        assert_eq!(code.matches("cx.get_u64(0)?").count(), 1);
+        assert_eq!(code.matches("cx.balance()").count(), 2);
+        assert!(code.contains("let amount = l_old; cx.transfer"));
+        assert!(code.contains("cx.balance() < l_funds"));
+        assert!(code.contains("let v = l_old; cx.set_u64"));
+    }
 }

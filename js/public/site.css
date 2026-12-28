@@ -142,8 +142,15 @@ textarea::selection{color:transparent;background:#ff7a4544}
 .views button[aria-pressed=true]{color:var(--white);border-color:var(--mint)}
 .views button[aria-pressed=true] svg{color:var(--mint)}
 .views .icon{margin-left:auto;margin-right:-6px}
+.output .views{overflow-x:auto;gap:clamp(10px,1.2vw,18px);padding-inline:14px}
+.output .views button{white-space:nowrap;flex-shrink:0;gap:5px}
+.output .views .icon{width:28px;margin-right:0}
+.output #export-output:not([hidden])+.icon{margin-left:-8px}
+#issues{min-width:17px;padding:0 4px;background:#ffb46922;color:#ffc282;border-radius:5px;font:11px/17px var(--mono)}
+#out .finding,#out a{display:inline;color:#ffc282;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#ffc28269}
+#out .finding:hover,#out a:hover{color:var(--white)}
 #out{height:100%;padding:17px 22px;line-height:1.85;color:#b4c1c9;white-space:pre;outline-offset:-3px}
-#out[data-view=output],#out.error{white-space:pre-wrap;overflow-wrap:anywhere}
+#out[data-view=output],#out[data-view=report],#out.error{white-space:pre-wrap;overflow-wrap:anywhere}
 #out.error{color:var(--bad)}
 #out b{color:var(--mint);font-weight:500}
 #out i{color:var(--dim);font-style:normal}
@@ -158,6 +165,7 @@ textarea::selection{color:transparent;background:#ff7a4544}
 .key-actions{display:flex;justify-content:space-between;gap:6px}
 #state{margin-right:auto;display:flex;align-items:center;gap:9px}
 #state[data-mode=ok]{color:var(--mint)}
+#state[data-mode=warn]{color:#ffc282}
 #state[data-mode=error]{color:var(--bad)}
 #state:before{content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
 #pos{border-right:1px solid #30363b;padding-right:20px}

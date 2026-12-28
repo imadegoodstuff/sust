@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f4ef">
+  <title>Sust Docs — Write, compile and call a Solana vault</title>
+  <meta name="description" content="Learn Sust with runnable programs. Language syntax, compiler and CLI reference, local deployment, JavaScript SDK, MCP tools and source-token billing.">
+  <link rel="icon" href="/mark.svg?v=2">
+  <link rel="canonical" href="https://sustlanguage.com/docs">
+  <meta property="og:url" content="https://sustlanguage.com/docs">
+  <link rel="stylesheet" href="/docs.css">
+  <link rel="alternate" href="/llms.txt" type="text/plain" title="Agent guide">
+  <script type="module" src="/docs.js"></script>
+</head>
+<body>
+  <a class="skip" href="#start">Skip to content</a>
+  <header>
+    <div class="bar">
+      <a class="brand" href="/"><img src="/mark.svg" alt="" width="30" height="30">Sust</a>
+      <a class="title" href="/docs">Docs</a>
+      <a class="repo" href="https://github.com/imadegoodstuff/sust">GitHub ↗</a>
+      <a class="action" href="/#try">Playground <span>↗</span></a>
+    </div>
+  </header>
+  <div class="layout">
+    <aside>
+      <div class="finder">
+        <button id="menu" aria-controls="chapters" aria-expanded="false">Contents ☰</button>
+        <label hidden><input id="filter" type="search" placeholder="Search docs…" aria-label="Search documentation" autocomplete="off"><kbd>/</kbd></label>
+      </div>
+      <nav id="chapters" aria-label="Documentation">
+        <div><b>Get started</b>
+          <a href="#start">Your first vault</a>
+          <a href="#install">Installation</a>
+          <a href="#examples">Examples</a>
+        </div>
+        <div><b>Language</b>
+          <a href="#syntax">Syntax &amp; types</a>
+          <a href="#state">State &amp; conditions</a>
+          <a href="#transfers">SOL &amp; SPL transfers</a>
+          <a href="#guards">Guarded calls</a>
+        </div>
+        <div><b>Developer tools</b>
+          <a href="#compiler">Compiler CLI</a>
+          <a href="#analysis">Compile-time security</a>
+          <a href="#toolchain">VS Code &amp; tools</a>
+          <a href="#verification">Verify a build</a>
+          <a href="#deploy">Local deployment</a>
+          <a href="#sdk">JavaScript SDK</a>
+          <a href="#keys">Keys &amp; migration</a>
+          <a href="#agents">AI agents &amp; MCP</a>
+          <a href="#metering">API &amp; usage</a>
+        </div>
+        <div><b>Reference</b>
+          <a href="#errors">Troubleshooting</a>
+          <a href="#scope">Proofs &amp; limits</a>
+        </div>
+        <p hidden id="empty" role="status">No matches. Try “vault” or “MCP”.</p>
+      </nav>
+    </aside>
+    <main>
+      <section id="start">
+        <div class="eyebrow">Get started &nbsp; / &nbsp; v0.1.0</div>
+        <h1>Your first vault<span>.</span></h1>
+        <p class="lead">Sust is a programming language for Solana. Write a vault in one file and specify exactly when its treasury can pay someone.</p>
+        <figure>
+          <figcaption><img src="/mark.svg" alt="" width="16" height="16">vault.sust</figcaption>
+          <pre data-code>// The smallest useful program: SOL that moves only with a post-quantum signature.
+vault Vault {
+    guarded fn pay(to: address, amount: u64) {
+        require amount &gt; 0
+        transfer(to, amount)
+    }
+}</pre>
+        </figure>
+        <div class="row"><a class="action" href="/?example=vault.sust#try">Open in Playground →</a><a href="/examples/vault.sust" download>Download source ↓</a></div>
+        <h3>Read the program</h3>
+        <ol>
+          <li><code>guarded fn pay</code> declares an entry point. Before it can run, the runtime verifies a signature over this specific call.</li>
+          <li><code>require amount &gt; 0</code> rejects a zero payment. Remove <code>&gt; 0</code> and compile again to see why the condition must be a boolean.</li>
+          <li><code>transfer</code> sends lamports from the treasury. Compiling in the browser only generates Rust and an interface; it never moves funds.</li>
+        </ol>
+        <p>Open the <strong>IDL</strong> tab after compilation. You should see one function, <code>pay</code>, with parameters <code>to</code> and <code>amount</code>. Its selector is <code>0</code>.</p>
+      </section>
+      <section id="install">
+        <div class="eyebrow">Get started</div>
+        <h2>Installation</h2>
+        <p>On Linux or WSL, install Git and <a href="https://rustup.rs/">stable Rust</a>. The compiler can check, format and emit code without Node or a Solana validator.</p>
+        <figure><figcaption>Terminal</figcaption><pre>git clone https://github.com/imadegoodstuff/sust.git
+cd sust
+cargo build --release -p sustc
+export PATH="$PWD/target/release:$PATH"
+sustc check examples/vault.sust
+cargo test -p sustc</pre></figure>
+        <p>Keep the checkout in place: <code>sustc build</code> locates the runtime next to the compiler source. If you move the compiler, set <code>SUST_RUNTIME</code> to the absolute path of the <code>runtime</code> directory.</p>
+        <p>For the SDK and local MCP tools, install Node.js 22.13+ and run <code>npm ci --prefix js</code>. To build a deployable program, install the Solana CLI with <code>cargo-build-sbf</code> and <code>solana-test-validator</code>.</p>
+      </section>
+      <section id="examples">
+        <div class="eyebrow">Get started</div>
+        <h2>Examples</h2>
+        <p>Choose a program to load its source in the editor. In prepaid mode, opening an example requests a free quote, not a paid build.</p>
+        <div class="examples">
+          <a href="/?example=vault.sust#try"><strong>vault.sust ↗</strong>Require a positive payment and transfer SOL.</a>
+          <a href="/?example=restricted.sust#try"><strong>restricted.sust ↗</strong>Configure a recipient once and cap each payment.</a>
+          <a href="/?example=allowance.sust#try"><strong>allowance.sust ↗</strong>Track a spending window and freeze payments.</a>
+          <a href="/?example=split.sust#try"><strong>split.sust ↗</strong>Split one payout 70/30 and update two counters.</a>
+          <a href="/?example=token_vault.sust#try"><strong>token_vault.sust ↗</strong>Configure a token reserve, pay or sweep it.</a>
+        </div>
+      </section>
+      <section id="syntax">
+        <div class="eyebrow">Language</div>
+        <h2>Syntax &amp; types</h2>
+        <p>Each <code>.sust</code> file defines one <code>vault</code>. Inside it, use <code>const</code> for compile-time values, <code>state</code> for persistent data, and <code>guarded fn</code> for externally callable functions. Use <code>//</code> for comments. Semicolons are optional.</p>
+        <dl>
+          <dt>u64</dt><dd>Unsigned integer from 0 to 2⁶⁴ − 1. Write <code>1_000</code> for readability. Encoded in eight little-endian bytes.</dd>
+          <dt>bool</dt><dd><code>true</code> or <code>false</code>, encoded in one byte. Required by <code>if</code> and <code>require</code>.</dd>
+          <dt>address</dt><dd>A 32-byte Solana public key. Supply it as a parameter or read it from state. There are no address literals.</dd>
+        </dl>
+        <h3>Expressions</h3>
+        <p><code>+ - * / %</code> are checked. Overflow, underflow and division by zero fail the call. An invalid constant expression fails at compile time. Integer division discards the remainder.</p>
+        <p>Use <code>== !=</code> for equality and <code>&lt; &lt;= &gt; &gt;=</code> to order integers. Comparisons cannot be chained. Combine booleans with <code>&amp;&amp;</code>, <code>||</code> and <code>!</code>. AND and OR short-circuit.</p>
+        <a href="https://github.com/imadegoodstuff/sust/blob/main/sustc/src/parse.rs">Read the grammar ↗</a>
+      </section>
+      <section id="state">
+        <div class="eyebrow">Language</div>
+        <h2>State &amp; conditions</h2>
+        <p>State fields start at zero. Read and write them through <code>self</code>. A local <code>let</code> binding cannot be reassigned. Use <code>if</code>, <code>else if</code> and <code>else</code> to select a branch.</p>
+        <figure><figcaption>counter.sust</figcaption><pre data-code>vault Counter {
+    const CAP: u64 = 100
+    state { count: u64 }
+
+    guarded fn add(step: u64) {
+        require step &gt; 0
+        let total = self.count + step
+        require total &lt;= CAP
+        self.count = total
+    }
+}</pre></figure>
+        <p>If the stored count is 90, adding 10 succeeds. Adding 11 fails the second check and leaves the count at 90. The whole execution transaction rolls back, not just the failing statement.</p>
+      </section>
+      <section id="transfers">
+        <div class="eyebrow">Language</div>
+        <h2>SOL &amp; SPL transfers</h2>
+        <dl>
+          <dt>now()</dt><dd>Read the cluster clock in Unix seconds. The allowance example uses a window of <code>24 * 60 * 60</code>.</dd>
+          <dt>balance()</dt><dd>Read the treasury balance in lamports. One SOL is 1,000,000,000 lamports.</dd>
+          <dt>transfer(to, amount)</dt><dd>Pay lamports from the treasury via the System program.</dd>
+          <dt>token_balance(account)</dt><dd>Read a classic SPL token account in base units, not display units.</dd>
+          <dt>transfer_token(from, to, amount)</dt><dd>Move base units between token accounts of the same mint. The source must be controlled by the treasury. A wallet address is not a destination token account.</dd>
+        </dl>
+        <p>For a six-decimal mint, <code>125_000_000</code> base units represent 125 tokens. In <a href="/?example=token_vault.sust#try">token_vault.sust</a>, call <code>configure</code> before <code>pay</code>. The separate <code>sweep</code> function moves the full balance without applying the payment cap.</p>
+      </section>
+      <section id="guards">
+        <div class="eyebrow">Language</div>
+        <h2>Guarded calls</h2>
+        <p>Each function requires a valid SLH-DSA-SHA2-128s signature. The signed message binds the program, vault, nonce, function selector and arguments. Hybrid vaults also require an Ed25519 signer.</p>
+        <ol>
+          <li><strong>OpenSession</strong> records the call hash and current nonce.</li>
+          <li><strong>Write</strong> uploads the 7,856-byte signature in order. It cannot fit in one 1,232-byte transaction.</li>
+          <li><strong>Verify</strong> checks the signature in eight stages.</li>
+          <li><strong>Execute</strong> rechecks the call and nonce, advances the nonce, runs the function and closes the session on success.</li>
+        </ol>
+        <p>The SDK packs multiple instructions per transaction. The exact count varies with the accounts touched. See the <a href="/#tests">recorded local measurements</a>.</p>
+      </section>
+      <section id="compiler">
+        <div class="eyebrow">Developer tools</div>
+        <h2>Compiler CLI</h2>
+        <p>Run these commands from the checkout after <a href="#install">installation</a>. The first six work without a validator.</p>
+        <figure><figcaption>Terminal</figcaption><pre>sustc check examples/vault.sust
+sustc tokens examples/vault.sust
+sustc fmt examples/vault.sust
+sustc fmt examples/vault.sust --check
+sustc idl examples/vault.sust
+sustc emit examples/vault.sust
+sustc build examples/vault.sust</pre></figure>
+        <p><code>fmt</code> prints formatted source. Add <code>--write</code> to update the file or <code>--check</code> to fail CI if formatting differs. <code>tokens</code> prints the number of lexical units in the input.</p>
+        <p><code>idl</code> describes the state layout, functions and source locations of checks. <code>emit</code> prints generated Rust. The generator propagates immutable copies, simplifies arithmetic identities and discards constant branches without dropping required checked operations. <code>build</code> uses <code>cargo build-sbf --arch v3</code> with release optimization and LTO. These are source and backend optimizations, not a promise of lower CU for every program.</p>
+        <p><code>build</code> writes the binary, Sust IDL, policy report and Solana IDL: <code>vault.so</code>, <code>vault.json</code>, <code>vault.audit.json</code> and <code>vault.solana.json</code>. Use <code>compile</code> for all text outputs in a single JSON object without a Solana toolchain.</p>
+        <figure><figcaption>Bind a known deployment</figcaption><pre>sustc solana-idl examples/vault.sust --program-id "$PROGRAM"</pre></figure>
+        <p>The Solana IDL describes the six runtime instructions. The address is empty until supplied. Each guarded function is a variant of <code>execute</code>, not an independent instruction. <code>write</code> needs raw signature bytes appended to its header. See <a href="https://github.com/imadegoodstuff/sust/blob/main/sustc/SOLANA.md">wire format &amp; Anchor clients ↗</a>.</p>
+      </section>
+      <section id="analysis">
+        <div class="eyebrow">Developer tools</div>
+        <h2>Compile-time security</h2>
+        <p>Compare <a href="/?example=vault.sust#try">a signed transfer</a> with <a href="/?example=restricted.sust#try">a fixed-recipient payment</a>. Choose <strong>Security</strong> in the Playground. Select an issue to jump to the exact source location, or download the JSON report.</p>
+        <figure><figcaption>Terminal · local compiler</figcaption><pre>sustc check examples/vault.sust
+sustc audit examples/vault.sust
+sustc audit examples/restricted.sust --strict</pre></figure>
+        <p>Every valid function is signed. A signature authorizes one call, but may not enforce your business policy. This example restricts the recipient and caps each payment; the full example also includes a one-time configuration step.</p>
+        <figure><figcaption>restricted.sust · payment</figcaption><pre data-code>guarded fn pay(to: address, amount: u64) {
+    require self.configured
+    require to == self.recipient
+    require amount &gt; 0 &amp;&amp; amount &lt;= CAP
+    transfer(to, amount)
+}</pre></figure>
+        <dl>
+          <dt>S100 · authorization</dt><dd>Unguarded entry point. A hard error even without strict mode.</dd>
+          <dt>S101 · recipient</dt><dd>Destination not traced to an address in entry state on every incoming path. This checks the binding, not how the stored address was chosen.</dd>
+          <dt>S102 / S103</dt><dd>Constant-true requirement or no inferred fixed upper bound on a payment. A dynamic spending limit may still be intentional.</dd>
+          <dt>S201–203 · u64</dt><dd>Interval checks cannot exclude overflow, underflow or a zero divisor. Constants that fail are errors. Dynamic operations remain checked on chain.</dd>
+          <dt>S301 · effects</dt><dd>A state write follows an external transfer on a possible path. This ordering warning is not evidence of reentrancy. The stock runtime targets only System and classic SPL Token.</dd>
+          <dt>S401 · runtime</dt><dd>Build-time source comparison checks the runtime and SLH verifier source and manifests against the compiler baseline. Strict and verified builds reject differences. Nonce consumption is enforced by the runtime, not proven by a warning-free source report.</dd>
+          <dt>S402 · networks</dt><dd>Pass repeated <code>--target network:programId</code> flags. The compiler warns if the same program ID is supplied for different clusters. It cannot infer deployments you do not list.</dd>
+        </dl>
+        <figure><figcaption>Check the planned deployment IDs</figcaption><pre>sustc audit examples/restricted.sust --strict \
+  --target "devnet:$DEV_PROGRAM" --target "mainnet:$MAIN_PROGRAM"</pre></figure>
+        <p><code>--strict</code> fails on warnings. Checks use the resolved tree, path conditions and conservative ranges, not symbolic proofs of arbitrary policies. Validate your own requirements and deployment configuration independently.</p>
+        <h3>Compute units</h3>
+        <p>Each function’s estimate combines the recorded 398,557 CU Verify sample with a weighted Execute cost for dispatch, parameters, operations, transfers and the more expensive branch. Solana does not charge a fixed gas price per expression. This is neither a transaction limit nor a fee quote. Session creation, signature uploads and priority fees are excluded. Simulate the exact transactions for a budget.</p>
+      </section>
+      <section id="toolchain">
+        <div class="eyebrow">Developer tools</div>
+        <h2>VS Code &amp; tools</h2>
+        <div class="row"><a class="action" href="/downloads/sust-0.1.0.vsix" download>Download VSIX ↓</a><a href="https://github.com/imadegoodstuff/sust/tree/main/editors/vscode">Editor source ↗</a></div>
+        <p>Run <strong>Extensions: Install from VSIX…</strong> in VS Code. Open a <code>.sust</code> file for highlighting, snippets, hover and completion. In a trusted project set <code>sust.compilerPath</code> in user settings to the absolute path of your local compiler for live warnings, CU hover and formatting. Other editors can use the stdio language server:</p>
+        <figure><figcaption>Language server</figcaption><pre>node editors/vscode/server.js --stdio --sustc "$(command -v sustc)"</pre></figure>
+        <h3>Step through a call</h3>
+        <p>The <a href="https://github.com/imadegoodstuff/sust/tree/main/tools/testing">debugger and test runner ↗</a> run emitted Rust against a local mock runtime. Replay state reads, writes, transfers and rollbacks. This is not a transaction on Solana. Run only trusted test files.</p>
+        <figure><figcaption>Linux or WSL · Python 3.10+ and rustc</figcaption><pre>python3 tools/testing/sust-test debug examples/restricted.sust \
+  --step --balance 500 --wallet sam=0 \
+  --call configure recipient=sam --call pay to=sam amount=50
+python3 tools/testing/sust-test test examples/split.sust \
+  tools/testing/split.py --seed 777 --cases 100</pre></figure>
+        <h3>Source packages</h3>
+        <p>The <a href="https://github.com/imadegoodstuff/sust/tree/main/tools/packages">offline package manager ↗</a> combines reviewed source declarations into one vault. The lockfile pins versions and content hashes. No remote registry or dependency scripts are involved.</p>
+        <figure><figcaption>Locked project</figcaption><pre>cd tools/packages/example
+node ../sustpkg.mjs install
+node ../sustpkg.mjs check</pre></figure>
+      </section>
+      <section id="verification">
+        <div class="eyebrow">Developer tools</div>
+        <h2>Verify a build</h2>
+        <p>Use a fresh output directory, this checkout’s compiler, Python 3, Lean 4 via elan, and the Solana toolchain. The first command checks the Lean project. <code>--verify</code> compares emitted Rust and IDL with fresh compiler output, then gates the sBPF build on Lean checking the extracted program.</p>
+        <figure><figcaption>From the repository root</figcaption><pre>bash scripts/lean-audit.sh
+sustc build examples/restricted.sust --strict --verify --out deploy
+node js/verify-restricted.js deploy</pre></figure>
+        <p>The final command starts an isolated local validator, matches the loaded binary to the build and exercises the fixture’s payment, rejection and nonce behavior using temporary keys and test lamports. This is an execution test, separate from the proof.</p>
+        <p><a href="/proofs/Artifact.lean">Artifact certificate</a> checks include layout, selector agreement, typed field accesses and the modeled body. <a href="/proofs/Effects.lean">Effect lemmas</a> cover modeled transfers. The extractor, full source-to-Rust equivalence, compiler backend, real signature verification and compiled machine code are not proved by this gate. Unsupported generated shapes fail the gate.</p>
+      </section>
+      <section id="deploy">
+        <div class="eyebrow">Developer tools</div>
+        <h2>Local deployment</h2>
+        <p>Use a local test payer and a fresh test key. Start <code>solana-test-validator</code> in a separate terminal, then run the following from the checkout. The CLI expects the payer at <code>~/.config/solana/id.json</code> unless you pass <code>--payer</code>.</p>
+        <figure><figcaption>Build and deploy · localhost</figcaption><pre>npm ci --prefix js
+sustc build examples/vault.sust
+solana airdrop 5 -u localhost
+solana program deploy -u localhost deploy/vault.so \
+  --program-id deploy/vault-keypair.json
+PROGRAM=$(solana-keygen pubkey deploy/vault-keypair.json)
+node js/cli.js verify-build --url localhost \
+  --program "$PROGRAM" --so deploy/vault.so</pre></figure>
+        <h3>Initialize and call</h3>
+        <p>Use the same shell. Save the treasury address printed by <code>init</code>. Keep your test key outside the repository.</p>
+        <figure><figcaption>Initialize</figcaption><pre>KEY="$HOME/sust-local-test.json"
+node js/cli.js keygen --out "$KEY"
+node js/cli.js init --url localhost --program "$PROGRAM" --key "$KEY"</pre></figure>
+        <p>Set <code>TREASURY</code> to that address and <code>RECIPIENT</code> to a local test wallet. Fund the treasury, then request a 0.25 SOL test payment.</p>
+        <figure><figcaption>Call pay · localhost</figcaption><pre>solana airdrop 1 "$TREASURY" -u localhost
+node js/cli.js call --url localhost --program "$PROGRAM" \
+  --idl deploy/vault.json --key "$KEY" \
+  pay to="$RECIPIENT" amount=250_000_000
+node js/cli.js show --url localhost --program "$PROGRAM" \
+  --idl deploy/vault.json --key "$KEY"</pre></figure>
+      </section>
+      <section id="sdk">
+        <div class="eyebrow">Developer tools</div>
+        <h2>JavaScript SDK</h2>
+        <p>Use the IDL from the same build as the deployed binary. This function expects a Solana connection, a funded fee payer, program and recipient public keys, and the vault’s local signing callback.</p>
+        <figure><figcaption>pay.mjs · project root</figcaption><pre data-code>import { readFileSync } from "node:fs";
+import { sendCall } from "./js/sdk.js";
+
+export async function pay(connection, payer, programId, to, publicKey, sign) {
+  const idl = JSON.parse(readFileSync("deploy/vault.json", "utf8"));
+  return sendCall(connection, payer, {
+    idl, programId, fn: "pay",
+    args: { to, amount: 250_000_000n },
+    keys: { publicKey, sign }
+  });
+}</pre></figure>
+        <p>Use <code>bigint</code> for <code>u64</code>. The result includes transaction signatures, transaction count and elapsed milliseconds. For individual steps, see <a href="https://github.com/imadegoodstuff/sust/blob/main/js/sdk.js">the SDK source ↗</a>.</p>
+      </section>
+      <section id="keys">
+        <div class="eyebrow">Developer tools</div>
+        <h2>Keys &amp; migration</h2>
+        <p>Vaults support SLH-DSA-SHA2-128s alone or combined with an Ed25519 transaction signer. Hybrid mode requires both, not either. The separate SLH-DSA + ML-DSA-65 file-signing utility is offline only and does not change the on-chain ABI.</p>
+        <p>A different key configuration derives a different vault. Export public configurations, build an offline <code>migration-plan</code> and run <code>verify-migration</code> before reviewing it. The commands do not send funds, rotate a PDA in place or automatically preserve application state.</p>
+        <a href="https://github.com/imadegoodstuff/sust/blob/main/js/KEYS.md">SDK configuration and migration instructions ↗</a>
+      </section>
+      <section id="agents">
+        <div class="eyebrow">Developer tools</div>
+        <h2>AI agents &amp; MCP</h2>
+        <p>Add the Streamable HTTP endpoint to a compatible MCP client. Clients that use <code>mcpServers</code> with a URL can use this configuration:</p>
+        <figure><figcaption>mcp.json</figcaption><pre data-code>{
+  "mcpServers": {
+    "sust": { "url": "https://sustlanguage.com/mcp" }
+  }
+}</pre></figure>
+        <p>Run the <code>sust_design</code> prompt with a <code>goal</code> in a compatible AI client. Your model writes the source; the MCP server supplies language rules, examples, diagnostics and a real compiler. Start with <code>sust_info</code> and <code>sust_examples</code>. Use <code>sust_quote</code> before <code>sust_audit</code> or <code>sust_compile</code>. A compile includes its report, so it needs no extra audit call.</p>
+        <h3>Generate from the terminal</h3>
+        <p>The local assistant uses a chat-completions endpoint of your choice. Set <code>SUST_AI_URL</code> to its full HTTPS or local URL, <code>SUST_AI_MODEL</code> to a model name and optionally <code>SUST_AI_KEY</code> in your environment. It sends the goal, a public example and feedback to that model, with up to three requests. Your provider may charge for each request.</p>
+        <figure><figcaption>With sustc on PATH and Lean installed</figcaption><pre>node tools/assistant/sust-ai.mjs --verify \
+  "Pay a fixed recipient at most 1000 lamports per call"</pre></figure>
+        <p>Standard output receives only a compiling draft with no policy warnings. <code>--verify</code> additionally checks its extracted artifacts with Lean. The assistant does not execute the generated program or access a wallet. Review the behavior against your requirements.</p>
+        <figure><figcaption>Example prompt</figcaption><pre class="prose">Load vault.sust using sust_examples. Quote the source with sust_quote. If the cost is zero, compile it and explain the IDL. Otherwise ask me before spending. Do not sign or submit any transactions.</pre></figure>
+        <p>For local stdio, run <code>node js/server.js --stdio</code> with <code>sustc</code> on your PATH and the JS dependencies installed. Only local mode exposes <code>sust_keygen</code> and <code>sust_sign</code>. Never put a private key in a prompt.</p>
+        <a href="/llms.txt">Machine-readable guide ↗</a>
+      </section>
+      <section id="metering">
+        <div class="eyebrow">Developer tools</div>
+        <h2>API &amp; usage</h2>
+        <p>Check the <a href="/api/agent-access">live access policy</a> before sending a paid request. A source token is one identifier, number, operator or punctuation mark. It is not a model token or a coin. Whitespace and comments do not count.</p>
+        <figure><figcaption>Free quote · HTTP</figcaption><pre>curl -sS https://sustlanguage.com/api/quote \
+  -H 'Content-Type: application/json' \
+  -d '{"source":"vault V { guarded fn f(a: u64) { require a &gt; 0 } }"}'</pre></figure>
+        <dl>
+          <dt>POST /api/quote</dt><dd>Returns <code>tokens</code> and <code>costAtoms</code>. The price is in the configured mint’s smallest units.</dd>
+          <dt>POST /api/compile</dt><dd>Send <code>source</code> and optionally <code>programId</code>. Returns <code>idl</code>, <code>solanaIdl</code>, <code>rust</code>, <code>report</code> and a usage receipt as one operation.</dd>
+          <dt>POST /api/audit</dt><dd>Send <code>source</code> to request the policy report alone. Each successful call counts as one operation.</dd>
+          <dt>POST /api/fmt</dt><dd>Returns formatted <code>source</code> and a separate usage receipt. The maximum input size is 64 KiB.</dd>
+        </dl>
+        <p>Preview costs zero. In prepaid mode, use a developer key in the HTTP Authorization bearer header, a unique <code>requestId</code> and a decimal string <code>maxAtoms</code> you approved. Retry uncertain responses with the exact same ID and arguments. Failed compilations are not charged.</p>
+        <a href="https://github.com/imadegoodstuff/sust/blob/main/BILLING.md">Prepaid account and deposit guide ↗</a>
+      </section>
+      <section id="errors">
+        <div class="eyebrow">Reference</div>
+        <h2>Troubleshooting</h2>
+        <dl>
+          <dt>must be bool</dt><dd>Use a comparison such as <code>require amount &gt; 0</code>. A number is not a condition.</dd>
+          <dt>require:N</dt><dd>The condition at line N failed at runtime. Read the source and IDL for the deployed build, not a later edit.</dd>
+          <dt>NotTokenAccount</dt><dd>Pass the token account, not a wallet or mint. Check that the token uses classic SPL.</dd>
+          <dt>StaleNonce</dt><dd>Another call already used this nonce. Read the current vault state and have the user approve a new call before signing again.</dd>
+          <dt>HTTP 402</dt><dd>Check the prepaid balance and spending limit. Obtain a new quote before changing the approved maximum.</dd>
+          <dt>HTTP 409</dt><dd>The ID is already linked to a different operation. Use a new ID only for a genuinely new request.</dd>
+        </dl>
+      </section>
+      <section id="scope">
+        <div class="eyebrow">Reference</div>
+        <h2>Proofs &amp; limits</h2>
+        <p>Sust is an unaudited developer preview. No loops, helper functions, arbitrary external calls or Token-2022 operations are supported. The Solana fee payer still signs with Ed25519.</p>
+        <p>The <a href="/#proofs">Lean proofs</a> cover a handwritten model and <a href="#verification">checks on extracted artifacts</a>. They do not prove the Rust implementation, real SPL operations or cryptographic security. The signed message does not include a cluster identifier. Keep program IDs and keys distinct between networks.</p>
+        <p><a href="/#tests">View measured results</a> or <a href="/results.json">inspect the raw data</a>.</p>
+      </section>
+      <footer><a href="#start">↑ Back to top</a><a href="https://github.com/imadegoodstuff/sust">Source on GitHub ↗</a></footer>
+    </main>
+  </div>
+</body>
+</html>

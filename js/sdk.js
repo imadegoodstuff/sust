@@ -3,6 +3,7 @@
 // interface file (IDL) that `sustc build` writes next to the .so.
 
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -12,6 +13,11 @@ import {
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import { slh_dsa_sha2_128s as slh } from "@noble/post-quantum/slh-dsa.js";
+import { HYBRID, SLH, vaultKeyBytes } from "./keys.js";
+
+export { HYBRID, SLH, generateVaultKey, parseVaultKey, vaultConfigSchema, vaultKeyBytes } from "./keys.js";
+export { OFFLINE, offlineKeygen, offlinePublic, signOffline, verifyOffline } from "./keys-offline.js";
+/** @typedef {import("./keys.js").VaultConfig} VaultConfig */
 
 export const DOMAIN = Buffer.from("SUST-V1/call");
 export const SLH_CONTEXT = Buffer.from("sust-v1");
@@ -129,6 +135,14 @@ export function treasuryAddress(programId, vault) {
   )[0];
 }
 
+/** @param {PublicKey} programId @param {VaultConfig} config */
+export function describeVault(programId, config) {
+  const k = vaultKeyBytes(config);
+  const vault = vaultAddress(programId, k.publicKey, k.hybrid, k.edPk);
+  return { config: k.config, configHash: configHash(k.publicKey, k.hybrid, k.edPk).toString("hex"),
+    vault, treasury: treasuryAddress(programId, vault) };
+}
+
 export function sessionAddress(programId, vault, authority) {
   return PublicKey.findProgramAddressSync(
     [Buffer.from("session"), vault.toBuffer(), authority.toBuffer()],
@@ -203,6 +217,12 @@ export function initVaultIx(programId, payer, pqPk, hybrid = false, edPk = ZERO3
     ],
     data: Buffer.concat([Buffer.from([0]), pqPk, Buffer.from([hybrid ? 1 : 0]), edPk]),
   });
+}
+
+/** @param {PublicKey} programId @param {PublicKey} payer @param {VaultConfig} config */
+export function initConfiguredVaultIx(programId, payer, config) {
+  const k = vaultKeyBytes(config);
+  return initVaultIx(programId, payer, k.publicKey, k.hybrid, k.edPk);
 }
 
 export function openSessionIx(programId, authority, vault, hash) {
@@ -332,22 +352,46 @@ export function planCall({ programId, authority, vault, call, signature, hybridS
  *   connection  web3.js Connection
  *   authority   Keypair that pays the fees and owns the session (any funded key)
  *   keys        { publicKey, secretKey } of the vault (SLH-DSA), or
- *               { publicKey, sign: async (message) => signature } to sign elsewhere
+ *               { publicKey, sign: async (message) => signature } to sign elsewhere.
+ *               Pass parseVaultKey's result directly, or supply a public `config`
+ *               alongside the signer instead of the legacy hybrid/edPk options.
  * The vault's address state fields are listed as accounts, so a function may
  * pay or read them. If the last transaction fails, the session is closed, the
  * rent returned and the error rethrown; nothing the function did remains.
  */
-export async function sendCall(connection, authority, { programId, idl, keys, fn, args = {}, hybrid = false, edPk = ZERO32, hybridSigner = null, onProgress = null }) {
+export async function sendCall(connection, authority, { programId, idl, keys, fn, args = {}, config, hybrid, edPk, hybridSigner = null, onProgress = null }) {
   const started = Date.now();
-  const vault = vaultAddress(programId, keys.publicKey, hybrid, edPk);
+  if (config !== undefined && keys.config !== undefined) throw new Error("supply only one vault config");
+  if (config === undefined) config = keys.config;
+  if (config !== undefined) {
+    if (hybrid !== undefined || edPk !== undefined) throw new Error("do not mix config and hybrid/edPk");
+  } else {
+    // Preserve the original byte-oriented API. Do not infer hybrid mode from a signer.
+    hybrid = hybrid === undefined ? false : hybrid;
+    edPk = edPk === undefined ? ZERO32 : edPk;
+    if (typeof hybrid !== "boolean" || !(edPk instanceof Uint8Array) || edPk.length !== 32 || (!hybrid && !ZERO32.equals(edPk))) {
+      throw new Error("invalid hybrid/edPk configuration");
+    }
+    const publicKey = Buffer.from(keys.publicKey).toString("hex");
+    config = hybrid ? { algorithm: HYBRID, publicKey, ed25519: new PublicKey(edPk).toBase58() } : { algorithm: SLH, publicKey };
+  }
+  const { vault, config: expected } = describeVault(programId, config);
+  if (!Buffer.from(expected.publicKey, "hex").equals(keys.publicKey)) throw new Error("SLH-DSA signer does not match config");
+  if (expected.algorithm === HYBRID) {
+    const ed = new PublicKey(expected.ed25519);
+    if (!(hybridSigner ?? authority).publicKey.equals(ed)) throw new Error("missing or mismatched hybrid Ed25519 signer");
+    if (authority.publicKey.equals(ed)) hybridSigner = null; // Execute already lists the authority as signer.
+  } else if (hybridSigner) {
+    throw new Error("an Ed25519 cosigner requires a hybrid config");
+  }
   const info = await connection.getAccountInfo(vault);
   if (!info) throw new Error(`vault ${vault.toBase58()} does not exist: create it first (initVaultIx)`);
-  const state = decodeVault(info.data, idl);
+  const state = decodeConfiguredVault(programId, expected, info, idl);
 
   const call = encodeCall(idl, fn, args);
   const message = callMessage(programId, vault, state.nonce, callHash(call.data));
-  const signature = keys.sign ? Buffer.from(await keys.sign(message)) : signCall(keys.secretKey, message);
-  if (!verifyCall(keys.publicKey, message, signature)) throw new Error("the signature does not verify with the vault's key");
+  const signature = keys.sign ? Buffer.from(await keys.sign(Buffer.from(message))) : signCall(keys.secretKey, message);
+  if (!verifyCall(state.pqPk, message, signature)) throw new Error("the signature does not verify with the vault's key");
 
   const extra = idl.state
     .filter((f) => f.type === "address")
@@ -412,6 +456,89 @@ export function tokenAmount(data) {
   return data.readBigUInt64LE(64);
 }
 
+// ---------- migration: unsigned, deterministic, no RPC ----------
+
+// Match the example ABIs, not just function names. An IDL cannot prove behavior.
+function migrationContract({ name, stateLen, tokens, state, functions }) {
+  const to = { name: "to", type: "address" };
+  const pay = { name: "pay", selector: 0, params: [to, { name: "amount", type: "u64" }] };
+  if (name === "Vault" && tokens === false && stateLen === 0 && isDeepStrictEqual(state, [])
+    && isDeepStrictEqual(functions, [pay])) return name;
+  if (name === "TokenVault" && tokens === true && stateLen === 56 && isDeepStrictEqual(state, [
+    { name: "reserve", type: "address", offset: 0 },
+    { name: "limit", type: "u64", offset: 32 },
+    { name: "window_start", type: "u64", offset: 40 },
+    { name: "spent", type: "u64", offset: 48 },
+  ]) && isDeepStrictEqual(functions, [
+    { name: "configure", selector: 0, params: [{ name: "reserve", type: "address" }, { name: "limit", type: "u64" }] },
+    { ...pay, selector: 1 },
+    { name: "sweep", selector: 2, params: [to] },
+  ])) return name;
+  throw new Error("unsupported migration ABI: review this contract's guarded functions manually");
+}
+
+function decimalU64(value, name) {
+  if (typeof value === "bigint" || Number.isSafeInteger(value)) value = String(value);
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(value) || BigInt(value) > U64_MAX) {
+    throw new Error(`${name} must be an unsigned decimal u64`);
+  }
+  return value;
+}
+
+/**
+ * Plan one old/new vault pair for one program. Neither nonces nor state are copied.
+ * @param {{programId: PublicKey, idl: object, from: VaultConfig, to: VaultConfig,
+ * amount?: string|bigint|number, mint?: PublicKey, limit?: string|bigint|number}} options
+ */
+export function planMigration({ programId, idl, from, to, amount, mint, limit }) {
+  const contract = migrationContract(idl);
+  const endpoint = (config) => {
+    const v = describeVault(programId, config);
+    return { ...v, vault: v.vault.toBase58(), treasury: v.treasury.toBase58() };
+  };
+  const source = endpoint(from);
+  const destination = endpoint(to);
+  if (source.vault === destination.vault) throw new Error("migration requires two distinct vaults");
+  // The payer has no effect on InitVault data. It is selected only at execution.
+  const init = initConfiguredVaultIx(programId, PublicKey.default, to);
+  const steps = [
+    { action: "export-vault", vault: source.vault },
+    { action: "init", vault: destination.vault, data: init.data.toString("hex") },
+  ];
+  const guarded = (vault, fn, args) => {
+    const { data } = encodeCall(idl, fn, args);
+    steps.push({ action: "call", vault, fn, args, callData: data.toString("hex"), callHash: callHash(data).toString("hex") });
+  };
+  if (contract === "Vault") {
+    if (mint !== undefined || limit !== undefined) throw new Error("Vault takes amount only");
+    amount = decimalU64(amount, "amount");
+    if (amount === "0") throw new Error("pay requires a positive amount in lamports");
+    guarded(source.vault, "pay", { to: destination.treasury, amount });
+  } else {
+    if (amount !== undefined || !(mint instanceof PublicKey) || mint.equals(PublicKey.default)) {
+      throw new Error("TokenVault requires a mint and limit; sweep has no amount");
+    }
+    const account = associatedTokenAddress(new PublicKey(destination.treasury), mint).toBase58();
+    steps.push({ action: "token-account", vault: destination.vault, mint: mint.toBase58(), account });
+    guarded(destination.vault, "configure", { reserve: account, limit: decimalU64(limit, "limit") });
+    guarded(source.vault, "sweep", { to: account });
+  }
+  return {
+    version: 1, programId: programId.toBase58(), contract, source, destination, steps,
+    preconditions: [
+      "Verify deployment, old signing keys, current state and balances; initialize and verify a fresh destination.",
+      contract === "Vault" ? "Check available lamports and rent constraints before pay."
+        : "Check both SPL accounts, treasury owners and mint. Sweep moves the entire current reserve at execution.",
+      "Each guarded call needs its own vault's live nonce and signatures. Reconcile both vaults before cutover.",
+    ],
+  };
+}
+
+/** Rebuild from independently trusted inputs, never addresses from the proposed plan. */
+export function verifyMigrationPlan(plan, options) {
+  return isDeepStrictEqual(planMigration(options), plan);
+}
+
 // ---------- account decoding ----------
 
 /** With an IDL, the program's `state` is decoded too. */
@@ -433,6 +560,17 @@ export function decodeVault(data, idl = null) {
     }
   }
   return out;
+}
+
+/** Validate an RPC account fetched at describeVault(programId, config).vault. */
+export function decodeConfiguredVault(programId, config, info, idl = null) {
+  if (!info?.owner?.equals(programId) || info.executable) throw new Error("wrong vault owner or account type");
+  const k = vaultKeyBytes(config);
+  const v = decodeVault(info.data, idl);
+  if (info.data[3] !== Number(k.hybrid) || !v.pqPk.equals(k.publicKey) || !v.edPk.toBuffer().equals(k.edPk)) {
+    throw new Error("vault does not match config");
+  }
+  return v;
 }
 
 export function decodeSession(data) {

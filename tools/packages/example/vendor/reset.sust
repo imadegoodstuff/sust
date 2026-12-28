@@ -1,0 +1,5 @@
+// sust-package counter-reset@1.1.0
+    guarded fn reset(value: u64) {
+        require value <= MAX_COUNT
+        self.count = value
+    }

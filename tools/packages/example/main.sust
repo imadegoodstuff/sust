@@ -1,0 +1,10 @@
+vault Counter {
+    state {
+        count: u64,
+    }
+
+    guarded fn increment() {
+        require self.count < MAX_COUNT
+        self.count = self.count + 1
+    }
+}

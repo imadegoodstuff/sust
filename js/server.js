@@ -77,12 +77,12 @@ const SUSTC =
   process.env.SUSTC ?? (fs.existsSync(path.join(here, "bin", "sustc")) ? path.join(here, "bin", "sustc") : "sustc");
 
 /** Run `sustc <command>` on a source text. Resolves { ok, stdout, stderr }. */
-function sustc(command, source) {
+function sustc(command, source, flags = []) {
   if (Buffer.byteLength(source) > MAX_SOURCE) throw new Error(`source is larger than ${MAX_SOURCE} bytes`);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sust-"));
   fs.writeFileSync(path.join(dir, "program.sust"), source);
   return new Promise((resolve, reject) => {
-    execFile(SUSTC, [command, "program.sust"], { cwd: dir, timeout: 5000, maxBuffer: 4 << 20 }, (err, stdout, stderr) => {
+    execFile(SUSTC, [command, "program.sust", ...flags], { cwd: dir, timeout: 5000, maxBuffer: 8 << 20 }, (err, stdout, stderr) => {
       fs.rmSync(dir, { recursive: true, force: true });
       if (err && err.code === "ENOENT") return reject(new Error("the sustc compiler is not installed next to this server"));
       if (err && typeof err.code !== "number") return reject(new Error(`sustc did not finish: ${err.message}`));
@@ -150,21 +150,27 @@ function vaultOf({ programId, publicKey, hybrid = false, ed25519 }) {
   return { program, pk, hybrid, ed, vault, treasury: sust.treasuryAddress(program, vault) };
 }
 
+const sourceExamples = path.join(here, "..", "examples");
+const exampleDir = fs.existsSync(sourceExamples) ? sourceExamples : path.join(here, "public", "examples");
 const examples = () => {
-  const dir = path.join(here, "public", "examples");
-  return fs.existsSync(dir)
-    ? Object.fromEntries(fs.readdirSync(dir).filter((f) => f.endsWith(".sust")).map((f) => [f, fs.readFileSync(path.join(dir, f), "utf8")]))
+  return fs.existsSync(exampleDir)
+    ? Object.fromEntries(fs.readdirSync(exampleDir).filter((f) => f.endsWith(".sust")).map((f) => [f, fs.readFileSync(path.join(exampleDir, f), "utf8")]))
     : {};
 };
 
 const meter = await createMeter(process.env, sustc, LOCAL);
 
-async function compileSource(source) {
-  const idl = await sustc("idl", source);
-  if (!idl.ok) return { ok: false, error: idl.stderr };
-  const rust = await sustc("emit", source);
-  if (!rust.ok) return { ok: false, error: rust.stderr };
-  return { ok: true, idl: JSON.parse(idl.stdout), rust: rust.stdout };
+async function compileSource(source, programId) {
+  if (programId !== undefined && (typeof programId !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(programId))) {
+    return { ok: false, error: "Expected a Solana program ID in base58." };
+  }
+  const r = await sustc("compile", source, programId ? ["--program-id", programId] : []);
+  return r.ok ? { ok: true, ...JSON.parse(r.stdout) } : { ok: false, error: r.stderr };
+}
+
+async function auditSource(source) {
+  const r = await sustc("audit", source);
+  return r.ok ? { ok: true, report: JSON.parse(r.stdout) } : { ok: false, error: r.stderr };
 }
 
 async function formatSource(source) {
@@ -208,7 +214,8 @@ function buildServer(authorization) {
       publicKeyBytes: sust.PK_LEN,
       signatureBytes: sust.SIG_LEN,
       call: "sust_build_call packs a call into as few transactions as fit: OpenSession with the first signature bytes, signature bytes, then the last bytes with Verify and Execute",
-      compile: "sust_check and sust_compile run the compiler here; building the .so needs `sustc build` and the Solana toolchain on your machine",
+      compile: "sust_compile returns Rust, Sust IDL, Solana IDL and a source policy report. Use sust_audit for the report alone. Build the .so with sustc build locally.",
+      workflow: "Use the sust_design prompt. Preserve the requested recipient and amount rules, review all diagnostics, and recompile after edits. Report estimates are not validator measurements or formal proofs.",
       keys: LOCAL
         ? "local mode: sust_keygen and sust_sign keep the secret key in a file on this machine"
         : "this server holds no keys; generate and sign locally (node server.js --stdio, or the sust CLI)",
@@ -218,6 +225,20 @@ function buildServer(authorization) {
 
   server.tool("sust_examples", "The example programs, as .sust source.", {}, guarded(async () => examples()));
 
+  server.registerPrompt("sust_design", {
+    description: "Draft a Sust vault and iterate with the real compiler in your AI client.",
+    argsSchema: { goal: z.string().min(1).max(4096).describe("Required behavior and policy. No keys or credentials.") },
+  }, ({ goal }) => ({
+    messages: [{ role: "user", content: { type: "text", text: [
+      `Design a Sust contract for this requirement: ${goal}`,
+      "Read sust_info and sust_examples. Clarify recipients, initialization, spending limits and the trust model. Name unsupported features; do not invent syntax.",
+      "Write one vault with guarded fn, typed parameters (u64, bool, address), explicit require rules, checked arithmetic and state updates before transfers. A signed request is not a recipient allowlist.",
+      "Quote the exact source with sust_quote. Only proceed without approval at zero cost. Otherwise obtain approval for each new operation and use its requestId and maxAtoms.",
+      "Call sust_compile. Fix errors using line/column diagnostics. Review report.diagnostics with the user; do not remove required behavior just to silence a warning. Requote edits and recompile, at most three attempts.",
+      "Return the last exact source, compiler status, remaining warnings, IDL summary, CU estimates and positive/rollback tests. Never claim compilation proves implementation correctness. Do not sign, deploy or submit a transaction.",
+    ].join("\n") } }],
+  }));
+
   server.tool("sust_quote", "Count Sust source tokens and estimate the charge without spending.",
     { source: z.string() }, guarded(async ({ source }) => ({ ...meter.policy, ...await meter.quote(source) })));
 
@@ -226,17 +247,21 @@ function buildServer(authorization) {
     "Check a .sust program with the compiler. Returns ok, or the error with its line and column.",
     { source: z.string().describe("the .sust source") },
     async ({ source }) => {
-      const r = await sustc("check", source);
-      return r.ok ? { ok: true, summary: r.stdout.trim() } : { ok: false, error: r.stderr };
+      const r = await auditSource(source);
+      if (r.ok) r.summary = `${r.report.functions.length} guarded functions; ${r.report.warningCount} policy warnings`;
+      return r;
     }
   );
 
+  sourceTool("sust_audit", "Check source policies, returning locations, suggested changes and estimated Verify + Execute CU. Not a proof.",
+    { source: z.string() }, ({ source }) => auditSource(source));
+
   sourceTool(
     "sust_compile",
-    "Compile a .sust program: returns its interface (idl) and the Rust that sustc generates for it.",
-    { source: z.string().describe("the .sust source") },
-    async ({ source }) => {
-      const result = await compileSource(source);
+    "Compile a .sust program: returns Rust, Sust idl, solanaIdl and a policy report including CU estimates.",
+    { source: z.string().describe("the .sust source"), programId: z.string().optional().describe("Bind the Solana IDL to a known deployment. Omit for an unbound schema.") },
+    async ({ source, programId }) => {
+      const result = await compileSource(source, programId);
       if (result.ok) result.next = "`sustc build program.sust` turns this into a deployable .so (needs cargo build-sbf)";
       return result;
     }
@@ -404,6 +429,16 @@ if (LOCAL) {
   const { default: express } = await import("express");
   const app = express();
   app.disable("x-powered-by");
+  // Keep local development and internal health checks independent of public DNS.
+  // A fixed destination preserves paths and query strings without trusting Host.
+  app.use((req, res, next) => {
+    const host = req.hostname?.toLowerCase().replace(/\.$/, "") ?? "";
+    if (host === "sust.fly.dev" || host.endsWith(".sust.fly.dev") || host.endsWith(".sustlanguage.com")) {
+      const pathAndQuery = req.originalUrl.startsWith("/") ? req.originalUrl : "/";
+      return res.redirect(308, `https://sustlanguage.com${pathAndQuery}`);
+    }
+    next();
+  });
   app.use(express.json({ limit: "1mb" }));
   meter.routes(app);
 
@@ -429,12 +464,14 @@ if (LOCAL) {
   app.get("/mcp", noSession);
   app.delete("/mcp", noSession);
 
-  for (const [operation, work] of [["compile", compileSource], ["fmt", formatSource]]) {
+  for (const [operation, work] of [["compile", compileSource], ["audit", auditSource], ["fmt", formatSource]]) {
     app.post(`/api/${operation}`, async (req, res) => {
       const { source, requestId: id, maxAtoms: max } = req.body ?? {};
+      const programId = operation === "compile" ? req.body?.programId : undefined;
+      const args = programId === undefined ? { source } : { source, programId };
       try {
         res.json(await meter.run({ authorization: req.headers.authorization, id, max },
-          operation, { source }, () => work(source)));
+          operation, args, () => work(source, programId)));
       } catch (e) {
         const known = e instanceof UsageError;
         res.status(known ? e.status : 503).json({ ok: false, error: known ? e.message : "Compiler unavailable. Retry with the same request ID." });
@@ -443,7 +480,7 @@ if (LOCAL) {
   }
 
   app.get("/health", (_req, res) => res.json({ ok: true }));
-  for (const name of ["Lang", "Fold", "Protocol"]) {
+  for (const name of ["Lang", "Fold", "Protocol", "Artifact", "Effects"]) {
     const file = path.join(here, "..", "proofs", "Sust", `${name}.lean`);
     app.get(`/proofs/${name}.lean`, (_req, res) => res.type("text/plain").sendFile(file));
   }
@@ -452,7 +489,11 @@ if (LOCAL) {
     const font = path.join(here, "node_modules", "@fontsource-variable", family, "files", filename);
     app.get(`/fonts/${family}.woff2`, (_req, res) => res.sendFile(font, { maxAge: "7d" }));
   }
-  app.use(express.static(path.join(here, "public"), { extensions: ["html"] }));
+  const publicDir = path.join(here, "public");
+  app.use("/examples", express.static(exampleDir));
+  app.use("/downloads", express.static(path.join(here, "..", "editors", "vscode", "dist")));
+  app.get(/^\/docs\/$/, (req, res) => res.redirect(308, req.originalUrl.replace(/^\/docs\//, "/docs")));
+  app.use(express.static(publicDir, { extensions: ["html"] }));
 
   const port = Number(process.env.PORT ?? 8080);
   app.listen(port, "0.0.0.0", () => console.log(`sust: website and MCP on :${port}`));

@@ -336,7 +336,7 @@ impl Parser {
                 v.funcs.push(Func { name, params, body, pos, end });
             } else if self.is_word("fn") {
                 return Err(self.error(
-                    "every function of a vault is 'guarded fn': it runs only with a post-quantum signature",
+                    "S100: missing authorization guard. Use 'guarded fn' so execution requires a post-quantum signature",
                 ));
             } else {
                 return Err(self.error(format!(

@@ -1,10 +1,12 @@
 //! sustc: the Sust compiler.
 //!
 //!   sustc check <file.sust>              check the program
+//!   sustc audit <file.sust> [--strict]   policy diagnostics and CU estimates (JSON)
 //!   sustc tokens <file.sust>             count lexical tokens, excluding EOF
 //!   sustc emit  <file.sust>              print the generated Rust
 //!   sustc idl   <file.sust>              print the interface (JSON)
-//!   sustc build <file.sust> [--out DIR]  build DIR/<name>.so and DIR/<name>.json
+//!   sustc solana-idl <file.sust> [--program-id ADDRESS]
+//!   sustc build <file.sust> [--out DIR] [--verify]  optionally gate codegen with Lean
 //!   sustc fmt   <file.sust> [--write | --check]
 //!                                        print the program in the standard layout,
 //!                                        rewrite the file, or fail if it would change
@@ -17,6 +19,7 @@ mod fmt;
 mod gen;
 mod lex;
 mod parse;
+mod policy;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -28,9 +31,28 @@ pub fn compile(src: &str) -> Result<check::Program, lex::Error> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: sustc check|tokens|emit|idl <file.sust>\n       sustc build <file.sust> [--out DIR] [--runtime DIR]\n       sustc fmt <file.sust> [--write | --check]"
+        "usage: sustc check|audit|emit|idl|solana-idl|compile <file.sust> [--strict]\n       sustc build <file.sust> [--out DIR] [--runtime DIR] [--strict] [--verify]\n       solana-idl, compile and build accept --program-id ADDRESS\n       check, audit, compile and build accept repeated --target NETWORK:PROGRAM_ID\n       sustc tokens <file.sust>\n       sustc fmt <file.sust> [--write | --check]"
     );
     ExitCode::from(2)
+}
+
+// Count decoded bytes, including each leading base58 zero. Never silently
+// substitute the System program for an IDL whose deployment is unknown.
+fn program_address(address: &str) -> bool {
+    const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    if !(32..=44).contains(&address.len()) { return false; }
+    let mut bytes = [0u8; 32];
+    for c in address.bytes() {
+        let Some(digit) = ALPHABET.iter().position(|b| *b == c) else { return false };
+        let mut carry = digit as u16;
+        for b in bytes.iter_mut().rev() {
+            carry += u16::from(*b) * 58;
+            *b = carry as u8;
+            carry >>= 8;
+        }
+        if carry != 0 { return false; }
+    }
+    address.bytes().take_while(|&b| b == b'1').count() == bytes.iter().take_while(|&&b| b == 0).count()
 }
 
 fn main() -> ExitCode {
@@ -52,19 +74,42 @@ fn run() -> ExitCode {
     let (Some(cmd), Some(file)) = (args.first(), args.get(1)) else { return usage() };
 
     let mut out_dir = PathBuf::from("deploy");
+    let mut address = "";
+    let mut verify = false;
+    let mut targets = Vec::new();
+    let mut check_runtime = cmd == "build";
     // Where the compiler was built, the runtime is next to it.
     let mut runtime = std::env::var("SUST_RUNTIME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("runtime"));
-    let (mut write, mut check_only) = (false, false);
+    let (mut write, mut check_only, mut strict) = (false, false, false);
     let mut rest = args[2..].iter();
     while let Some(flag) = rest.next() {
         match flag.as_str() {
             "--write" => write = true,
             "--check" => check_only = true,
+            "--strict" if !matches!(cmd.as_str(), "tokens" | "fmt") => strict = true,
+            "--verify" if cmd == "build" => verify = true,
+            "--target" if matches!(cmd.as_str(), "check" | "audit" | "compile" | "build") => {
+                let Some((network, id)) = rest.next().and_then(|s| s.split_once(':')) else { return usage() };
+                if network.is_empty() || !network.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || !program_address(id) {
+                    return usage();
+                }
+                targets.push((network, id));
+            }
+            "--program-id" if matches!(cmd.as_str(), "build" | "solana-idl" | "compile") => {
+                let Some(id) = rest.next().filter(|id| program_address(id)) else {
+                    eprintln!("expected a 32-byte Solana program address in base58");
+                    return ExitCode::from(2);
+                };
+                address = id;
+            }
             "--out" | "--runtime" => match rest.next() {
                 Some(v) if flag == "--out" => out_dir = PathBuf::from(v),
-                Some(v) => runtime = PathBuf::from(v),
+                Some(v) => {
+                    runtime = PathBuf::from(v);
+                    check_runtime = true;
+                }
                 None => return usage(),
             },
             _ => return usage(),
@@ -119,12 +164,46 @@ fn run() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let program = match compile(&src) {
+    let ast = match lex::lex(&src).and_then(parse::parse) {
+        Ok(ast) => ast,
+        Err(e) => return report(e),
+    };
+    let program = match check::check(&ast) {
         Ok(p) => p,
         Err(e) => return report(e),
     };
+    let mut analysis = policy::analyze(&ast, &program);
+    analysis.check_deployments(&targets);
+    let mismatch = check_runtime && !runtime_matches(&runtime);
+    if mismatch { analysis.runtime_changed(); }
+    if cmd == "audit" {
+        println!("{}", analysis.json());
+    } else if strict || matches!(cmd.as_str(), "check" | "build") {
+        analysis.print(file);
+    }
+    if (strict && analysis.has_warnings()) || (verify && mismatch) {
+        return ExitCode::FAILURE;
+    }
 
     match cmd.as_str() {
+        "audit" => ExitCode::SUCCESS,
+        "compile" => {
+            // One parse, one checked IR and one billing operation for all outputs.
+            let rust = gen::rust(&program, file);
+            let mut quoted = String::with_capacity(rust.len());
+            for ch in rust.chars() {
+                match ch {
+                    '"' => quoted.push_str("\\\""),
+                    '\\' => quoted.push_str("\\\\"),
+                    '\n' => quoted.push_str("\\n"),
+                    '\u{00}'..='\u{1f}' => quoted.push_str(&format!("\\u{:04x}", ch as u32)),
+                    _ => quoted.push(ch),
+                }
+            }
+            println!(r#"{{"idl":{},"solanaIdl":{},"report":{},"rust":"{}"}}"#,
+                     gen::idl(&program), gen::solana_idl(&program, address), analysis.json(), quoted);
+            ExitCode::SUCCESS
+        }
         "check" => {
             println!(
                 "{file}: ok: vault {}, {} guarded fn, {} bytes of state",
@@ -142,7 +221,13 @@ fn run() -> ExitCode {
             print!("{}", gen::idl(&program));
             ExitCode::SUCCESS
         }
-        "build" => match build(&program, file, &out_dir, &runtime) {
+        "solana-idl" => {
+            print!("{}", gen::solana_idl(&program, address));
+            ExitCode::SUCCESS
+        }
+        "build" => match build(&program, file, &analysis, BuildOptions {
+            out_dir: &out_dir, runtime: &runtime, verify, address,
+        }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("sustc: {e}");
@@ -153,7 +238,31 @@ fn run() -> ExitCode {
     }
 }
 
-fn build(program: &check::Program, file: &str, out_dir: &Path, runtime: &Path) -> Result<(), String> {
+struct BuildOptions<'a> {
+    out_dir: &'a Path,
+    runtime: &'a Path,
+    verify: bool,
+    address: &'a str,
+}
+
+fn runtime_matches(runtime: &Path) -> bool {
+    // A source pin, not a claim about dependency resolution or emitted machine code.
+    // The stock Execute checks the session, nonce and call before dispatch.
+    for (rel, expected) in [
+        ("src/lib.rs", include_str!("../../runtime/src/lib.rs")),
+        ("Cargo.toml", include_str!("../../runtime/Cargo.toml")),
+        ("../crates/sust-slh/src/lib.rs", include_str!("../../crates/sust-slh/src/lib.rs")),
+        ("../crates/sust-slh/Cargo.toml", include_str!("../../crates/sust-slh/Cargo.toml")),
+    ] {
+        let matches = std::fs::read_to_string(runtime.join(rel))
+            .is_ok_and(|s| s.lines().eq(expected.lines()));
+        if !matches { return false; }
+    }
+    true
+}
+
+fn build(program: &check::Program, file: &str, analysis: &policy::Report, options: BuildOptions) -> Result<(), String> {
+    let BuildOptions { out_dir, runtime, verify, address } = options;
     let name = gen::crate_name(&program.name);
     let io = |what: &str, e: std::io::Error| format!("{what}: {e}");
 
@@ -170,6 +279,24 @@ fn build(program: &check::Program, file: &str, out_dir: &Path, runtime: &Path) -
         .map_err(|e| io("writing Cargo.toml", e))?;
     std::fs::write(krate.join("src").join("lib.rs"), gen::rust(program, file)).map_err(|e| io("writing lib.rs", e))?;
     std::fs::write(out_dir.join(format!("{name}.json")), gen::idl(program)).map_err(|e| io("writing the IDL", e))?;
+    std::fs::write(out_dir.join(format!("{name}.audit.json")), analysis.json()).map_err(|e| io("writing the policy report", e))?;
+    std::fs::write(out_dir.join(format!("{name}.solana.json")), gen::solana_idl(program, address))
+        .map_err(|e| io("writing the Solana IDL", e))?;
+
+    if verify {
+        // The checker re-emits independently, requires an exact byte match
+        // and checks the extracted instance in Lean before invoking the backend.
+        let checker = Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/verify-artifact.py");
+        let status = Command::new("python3")
+            .arg(checker)
+            .arg("--idl").arg(out_dir.join(format!("{name}.json")))
+            .arg("--rust").arg(krate.join("src/lib.rs"))
+            .arg("--").arg(file)
+            .status().map_err(|e| io("starting the Lean artifact check", e))?;
+        if !status.success() {
+            return Err(format!("Lean artifact check failed ({status}); sBPF build skipped"));
+        }
+    }
 
     let status = Command::new("cargo")
         .arg("build-sbf")
@@ -195,6 +322,29 @@ fn build(program: &check::Program, file: &str, out_dir: &Path, runtime: &Path) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solana_addresses_have_canonical_length() {
+        assert!(program_address("11111111111111111111111111111111"));
+        assert!(program_address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"));
+        assert!(!program_address("111111111111111111111111111111111"));
+        assert!(!program_address(&"z".repeat(44)));
+        assert!(!program_address(&"0".repeat(32)));
+    }
+
+    #[test]
+    fn target_separation_and_runtime_baseline() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(runtime_matches(&root.join("../runtime")));
+        assert!(!runtime_matches(root));
+        let ast = parse::parse(lex::lex("vault V { guarded fn f() {} }").unwrap()).unwrap();
+        let p = check::check(&ast).unwrap();
+        let mut report = policy::analyze(&ast, &p);
+        report.check_deployments(&[("local", "a"), ("devnet", "b")]);
+        assert!(!report.has_warnings());
+        report.check_deployments(&[("local", "a"), ("devnet", "a")]);
+        assert!(report.json().contains("S402"));
+    }
 
     fn ok(src: &str) -> check::Program {
         match compile(src) {

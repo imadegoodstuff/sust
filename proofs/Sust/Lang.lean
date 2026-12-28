@@ -13,7 +13,7 @@
     `exec_sound`   a well-typed statement runs to an environment that is
                    again well typed (so the vault's state keeps its layout),
                    or stops with Overflow, DivideByZero, a failed `require`
-                   or a failed `transfer`.
+                   or a failed SOL or token transfer.
 -/
 
 namespace Sust
@@ -46,6 +46,7 @@ inductive Expr where
   | state (f : Nat)
   | now
   | balance
+  | tokenBalance (account : Expr)
   | not (e : Expr)
   | bin (op : BinOp) (a b : Expr)
   deriving Repr
@@ -59,6 +60,7 @@ inductive Stmt where
   | require (e : Expr) (code : Nat)
   | ite (c : Expr) (t f : Stmt)
   | transfer (to amount : Expr)
+  | transferToken (src dst amount : Expr)
   deriving Repr
 
 /-- Ways a call can stop. `stuck` is the one that must never happen: a type
@@ -71,13 +73,31 @@ inductive Err where
   | stuck
   deriving DecidableEq, Repr
 
-/-- What a running function sees. `paid` lists the transfers made, newest first. -/
+/-- Abstract readable token accounts; account presence and CPI details are not modeled. -/
+abbrev Ledger := Nat → Fin (U64_MAX + 1)
+
+/-- `paid` lists SOL payments, newest first. `permits` abstracts token authorization,
+    mint and account checks, not the balance checks performed in `moveTokens`. -/
 structure Env where
   vars : Nat → Option Val
   state : Nat → Option Val
   now : Nat
   balance : Nat
   paid : List (Nat × Nat)
+  tokens : Ledger := fun _ => ⟨0, Nat.zero_lt_succ _⟩
+  permits : Nat → Nat → Bool := fun _ _ => false
+
+def moveTokens (env : Env) (src dst n : Nat) : Except Err Env :=
+  if env.permits src dst && decide (n ≤ (env.tokens src).val) then
+    if src = dst then .ok env
+    else if h : (env.tokens dst).val + n ≤ U64_MAX then
+      let debit : Fin (U64_MAX + 1) :=
+        ⟨(env.tokens src).val - n, Nat.lt_of_le_of_lt (Nat.sub_le ..) (env.tokens src).isLt⟩
+      let credit : Fin (U64_MAX + 1) := ⟨(env.tokens dst).val + n, Nat.lt_succ_of_le h⟩
+      .ok { env with tokens := fun a =>
+        if a = src then debit else if a = dst then credit else env.tokens a }
+    else .error .transfer
+  else .error .transfer
 
 /-- `f` with the value at `a` replaced. -/
 def upd {α : Type} (f : Nat → Option α) (a : Nat) (v : Option α) : Nat → Option α :=
@@ -138,6 +158,11 @@ def eval (env : Env) : Expr → Except Err Val
     | none => .error .stuck
   | .now => .ok (.u64 env.now)
   | .balance => .ok (.u64 env.balance)
+  | .tokenBalance e =>
+    match eval env e with
+    | .ok (.address a) => .ok (.u64 (env.tokens a).val)
+    | .ok _ => .error .stuck
+    | .error x => .error x
   | .not e =>
     match eval env e with
     | .ok (.bool b) => .ok (.bool (!b))
@@ -196,6 +221,14 @@ def exec (env : Env) : Stmt → Except Err Env
       | .ok _ => .error .stuck
     | .ok _ => .error .stuck
 
+  | .transferToken src dst n =>
+    match eval env src, eval env dst, eval env n with
+    | .error x, _, _ => .error x
+    | .ok (.address _), .error x, _ => .error x
+    | .ok (.address _), .ok (.address _), .error x => .error x
+    | .ok (.address a), .ok (.address b), .ok (.u64 k) => moveTokens env a b k
+    | _, _, _ => .error .stuck
+
 /-! ## The type checker -/
 
 /-- What the checker knows: the type of each name and of each state field. -/
@@ -217,6 +250,7 @@ def typeOf (Γ : Ctx) : Expr → Option Ty
   | .state f => Γ.state f
   | .now => some .u64
   | .balance => some .u64
+  | .tokenBalance e => if typeOf Γ e = some .address then some .u64 else none
   | .not e =>
     match typeOf Γ e with
     | some .bool => some .bool
@@ -251,6 +285,9 @@ def check (Γ : Ctx) : Stmt → Option Ctx
     else none
   | .transfer to amount =>
     if typeOf Γ to = some .address ∧ typeOf Γ amount = some .u64 then some Γ else none
+  | .transferToken src dst n =>
+    if typeOf Γ src = some .address ∧ typeOf Γ dst = some .address ∧ typeOf Γ n = some .u64
+    then some Γ else none
 
 /-! ## Soundness -/
 
@@ -276,7 +313,7 @@ def Sound (r : Except Err Val) (t : Ty) : Prop :=
   | .error e => e = .overflow ∨ e = .divideByZero
 
 theorem arith_sound (op : BinOp) (x y : Nat) (t : Ty)
-    (hx : x ≤ U64_MAX) (hy : y ≤ U64_MAX) (h : binTy op .u64 .u64 = some t) :
+    (hx : x ≤ U64_MAX) (_hy : y ≤ U64_MAX) (h : binTy op .u64 .u64 = some t) :
     Sound (arith op x y) t := by
   have hdiv : x / y ≤ U64_MAX := Nat.le_trans (Nat.div_le_self x y) hx
   have hmod : x % y ≤ U64_MAX := Nat.le_trans (Nat.mod_le x y) hx
@@ -317,6 +354,18 @@ theorem eval_sound {Γ : Ctx} {env : Env} (ok : EnvOk Γ env) :
   | now => intro t h; simp only [typeOf] at h; cases h; simpa [eval, Sound, Val.hasTy] using ok.now
   | balance =>
     intro t h; simp only [typeOf] at h; cases h; simpa [eval, Sound, Val.hasTy] using ok.balance
+  | tokenBalance e ih =>
+    intro t h
+    simp [typeOf] at h
+    obtain ⟨he, rfl⟩ := h
+    have se := ih .address he
+    simp only [eval]
+    cases hr : eval env e with
+    | error x => simpa [hr, Sound] using se
+    | ok v =>
+      rw [hr] at se
+      cases v <;> simp [Sound, Val.hasTy] at se ⊢
+      exact Nat.le_of_lt_succ (Fin.isLt _)
   | not e ih =>
     intro t h
     simp only [typeOf] at h
@@ -415,7 +464,7 @@ theorem check_mono : ∀ (s : Stmt) (Γ Γ' : Ctx), check Γ s = some Γ' →
       · cases h; exact ⟨rfl, fun _ _ h => h⟩
       · cases h
     · cases h
-  | transfer to amount =>
+  | transfer | transferToken =>
     intro Γ Γ' h
     simp only [check] at h
     split at h
@@ -522,7 +571,7 @@ theorem exec_sound : ∀ (s : Stmt) (Γ Γ' : Ctx) (env : Env),
       | ok v =>
         rw [hr] at se
         cases v with
-        | bool b => cases b <;> simpa [SoundS] using ok
+        | bool b => cases b <;> simp [SoundS, ok]
         | u64 n => simp [Sound, Val.hasTy] at se
         | address a => simp [Sound, Val.hasTy] at se
     · cases h
@@ -595,6 +644,37 @@ theorem exec_sound : ∀ (s : Stmt) (Γ Γ' : Ctx) (env : Env),
                 omega
               · simp [SoundS]
     · cases h
+  | transferToken src dst n =>
+    intro Γ Γ' env h ok
+    simp [check] at h
+    obtain ⟨⟨hs, hd, hn⟩, rfl⟩ := h
+    have ss := eval_sound ok src .address hs
+    have sd := eval_sound ok dst .address hd
+    have sn := eval_sound ok n .u64 hn
+    simp only [exec]
+    cases h₁ : eval env src with
+    | error x => exact sound_ne_stuck ss h₁
+    | ok v =>
+      rw [h₁] at ss
+      cases v <;> simp [Sound, Val.hasTy] at ss
+      cases h₂ : eval env dst with
+      | error x => exact sound_ne_stuck sd h₂
+      | ok v =>
+        rw [h₂] at sd
+        cases v <;> simp [Sound, Val.hasTy] at sd
+        cases h₃ : eval env n with
+        | error x => exact sound_ne_stuck sn h₃
+        | ok v =>
+          rw [h₃] at sn
+          cases v <;> simp [Sound, Val.hasTy] at sn
+          simp only [moveTokens]
+          split
+          · split
+            · exact ok
+            · split
+              · exact ⟨ok.vars, ok.state, ok.now, ok.balance⟩
+              · simp [SoundS]
+          · simp [SoundS]
 
 /-- A transfer never pays more than the treasury held, and the balance the
     program sees goes down by exactly what was paid. -/

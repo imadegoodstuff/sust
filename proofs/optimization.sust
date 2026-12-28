@@ -1,0 +1,15 @@
+// The IDL keeps both guards even when the first one is optimized away.
+vault Optimized {
+    state {
+        quotient: u64,
+        remainder: u64,
+    }
+
+    guarded fn split(n: u64) {
+        let divisor = 4 + 4
+        require divisor == 8
+        require n > 0
+        self.quotient = n / divisor
+        self.remainder = n % divisor
+    }
+}

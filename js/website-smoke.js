@@ -1,0 +1,48 @@
+// Usage: node js/website-smoke.js http://127.0.0.1:18135
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+
+const origin = new URL(process.argv[2]).origin;
+async function request(path, data) {
+  const res = await fetch(origin + path, {
+    redirect: "error", signal: AbortSignal.timeout(20000),
+    ...(data && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }),
+  });
+  assert.equal(res.status, 200, path);
+  return res;
+}
+const text = async path => (await request(path)).text();
+const json = async (path, data) => (await request(path, data)).json();
+assert.equal((await json("/api/agent-access")).mode, "preview", "smoke tests require free preview");
+const [home, docs, guide] = await Promise.all(["/", "/docs", "/llms.txt"].map(text));
+for (const page of [home, docs, guide]) {
+  assert(!/sust\.fly\.dev|\w+\.sustlanguage\.com/.test(page));
+  assert(page.includes("https://sustlanguage.com/mcp") && page.includes("sust_design"));
+}
+for (const link of docs.matchAll(/href="#([^"]+)"/g)) assert(docs.includes(`id="${link[1]}"`), link[1]);
+for (const name of ["analysis", "verification", "toolchain", "keys"]) assert(docs.includes(`id="${name}"`));
+assert(home.includes('data-view="report"') && home.includes('data-view="solanaIdl"'));
+for (const proof of ["Artifact", "Effects", "Lang", "Fold", "Protocol"]) {
+  assert.match(await text(`/proofs/${proof}.lean`), /theorem /);
+}
+const extension = Buffer.from(await (await request("/downloads/sust-0.1.0.vsix")).arrayBuffer());
+assert(extension.includes("extension.vsixmanifest") && extension.includes("extension/extension.js"));
+console.log("VSIX SHA-256", createHash("sha256").update(extension).digest("hex"));
+const source = await text("/examples/restricted.sust");
+const programId = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const good = await json("/api/compile", { source, programId });
+assert(good.ok, good.error);
+assert.equal(good.usage.chargedAtoms, "0");
+assert.equal(good.solanaIdl.address, programId);
+assert.equal(good.solanaIdl.instructions.length, 6);
+assert.match(good.rust, /fn f_pay/);
+assert.equal(good.report.warningCount, 0);
+assert.equal(good.report.functions.length, good.idl.functions.length);
+assert(good.report.functions.every(f => f.estimatedCu === f.verifyCu + f.executeCu && f.executeCu > 0));
+const open = { source: "vault V { guarded fn pay(user: address, amount: u64) {\n transfer(user, amount)\n} }" };
+const audit = await json("/api/audit", open);
+assert.deepEqual(audit.report.diagnostics.map(d => [d.code, d.line, d.column]), [["S101", 2, 2], ["S103", 2, 2]]);
+assert.deepEqual((await json("/api/compile", open)).report, audit.report);
+const denied = await json("/api/compile", { source: open.source.replace("guarded ", "") });
+assert(!denied.ok && denied.error.includes("S100"));
+console.log("OK: docs, proofs, VSIX, compiler, IDLs, CU, warnings, hard errors, free receipt");

@@ -39,6 +39,9 @@ if (mode === "http") {
 
 const tools = (await client.listTools()).tools.map((t) => t.name).sort();
 console.log("tools:", tools.join(", "));
+assert(tools.includes("sust_audit"), "policy report available");
+const prompt = await client.getPrompt({ name: "sust_design", arguments: { goal: "Cap payments." } });
+assert(prompt.messages[0].content.text.includes("sust_compile"), "compiler-guided prompt");
 
 const programId = Keypair.generate().publicKey.toBase58();
 const someone = () => Keypair.generate().publicKey.toBase58();
@@ -54,6 +57,9 @@ const source = `vault Tip {
 }`;
 const checked = await call("sust_check", { source });
 assert(checked.ok === true, `sust_check: ${checked.error}`);
+const audit = await call("sust_audit", { source });
+assert(audit.report.diagnostics.some(d => d.code === "S101" && d.line === 6), "recipient policy position");
+assert(audit.report.functions[0].estimatedCu > audit.report.functions[0].verifyCu, "CU estimate");
 const quote = await call("sust_quote", { source });
 const commented = await call("sust_quote", { source: `// header\n  ${source}\n // footer` });
 assert(quote.tokens > 0 && quote.tokens === commented.tokens, "source tokens exclude comments");
@@ -65,7 +71,9 @@ if (mode === "http") {
 }
 const wrong = await call("sust_check", { source: source.replace("amount > 0", "amount") });
 assert(wrong.ok === false && /program\.sust:4:17: error: .*must be bool/.test(wrong.error), `wrong error: ${wrong.error}`);
-const compiled = await call("sust_compile", { source });
+const compiled = await call("sust_compile", { source, programId });
+assert(JSON.stringify(compiled.report) === JSON.stringify(audit.report), "standalone vs compiled report");
+assert(compiled.solanaIdl.address === programId && compiled.solanaIdl.instructions.length === 6, "Solana IDL");
 if (mode === "http") assert(compiled.usage.tokens === quote.tokens, "IDL and Rust billed as one operation");
 assert(compiled.idl.functions[0].name === "tip" && compiled.idl.stateLen === 8, "idl");
 assert(compiled.rust.includes("fn f_tip(cx: &mut Call, p_to: sust_runtime::Pubkey, p_amount: u64)"), "generated Rust");
@@ -74,7 +82,11 @@ assert(messy.source === "vault A {  // c\n    guarded fn f(x: u64) {\n        re
 const tok = await call("sust_compile", { source: "vault T { guarded fn f(a: address, b: address) { transfer_token(a, b, token_balance(a)) } }" });
 assert(tok.idl.tokens === true, "tokens flag in the idl");
 const examples = await call("sust_examples");
-if (mode === "http") assert(Object.keys(examples).includes("allowance.sust"), "examples");
+if (mode === "http") {
+  assert(Object.keys(examples).includes("allowance.sust"), "examples");
+  const restricted = await call("sust_compile", { source: examples["restricted.sust"] });
+  assert(restricted.report.warningCount === 0 && restricted.idl.functions.length === 2, "restricted fixture");
+}
 
 const to = someone();
 const callOf = { idl: compiled.idl, function: "tip", args: { to, amount: "1000" } };

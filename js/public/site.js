@@ -1,3 +1,5 @@
+import { highlight } from "./highlight.js";
+
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
 const num = value => value.toLocaleString("en-US");
@@ -43,22 +45,6 @@ for (const button of snippets) {
   };
 }
 
-// Source is user input. Only the fixed token classes become markup.
-const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-const token = /(\/\/[^\n]*|--[^\n]*)|("(?:\\.|[^"\\])*")|\b(vault|const|state|guarded|fn|let|self|require|if|else|pub|use|static|match|mut|return|true|false|theorem|by|exact|cases|intro|induction|with|simp|have)\b|\b(u64|u8|bool|address|[A-Z]\w*)\b|\b([a-z_]\w*)(?=\()|\b(\d[\d_]*)\b|([{}[\]();:,.=+!*%<>/-])/g;
-const styles = ["comment", "fn", "kw", "ty", "fn", "num", "sign"];
-function highlight(text) {
-  // Avoid creating thousands of DOM nodes for large compiler outputs.
-  if (text.length > 24000) return escape(text);
-  let result = "", last = 0;
-  for (const match of text.matchAll(token)) {
-    const style = styles[match.slice(1).findIndex(Boolean)];
-    result += escape(text.slice(last, match.index)) + `<span class="${style}">${escape(match[0])}</span>`;
-    last = match.index + match[0].length;
-  }
-  return result + escape(text.slice(last));
-}
-
 const src = $("src"), out = $("out"), files = $("files"), views = all("[data-view]");
 const originals = new Map([[files.value, src.defaultValue]]);
 const drafts = new Map();
@@ -87,13 +73,42 @@ function invalidate(message = "Source changed. Compile to update the output.") {
   request = result = locationError = null;
   $("fmt").disabled = $("run").disabled = src.disabled;
   $("jump").hidden = true;
+  $("issues").hidden = $("export-output").hidden = true;
   $("usage").textContent = "Usage";
   out.className = "";
   out.textContent = message;
 }
+function goTo(line, column) {
+  const offset = src.value.split("\n").slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + column - 1;
+  src.focus();
+  src.setSelectionRange(offset, offset + 1);
+  src.scrollTop = (line - 1) * parseFloat(getComputedStyle(src).lineHeight) - src.clientHeight / 2;
+}
+function showReport(report) {
+  out.replaceChildren(el("b", "Sust Security Compiler\n"), el("i", `${file} · source policy\n\n`));
+  if (!report.warningCount) out.append("No policy warnings.\n\n");
+  for (const d of report.diagnostics) {
+    const link = el("button", `${d.code}  ·  ${d.line}:${d.column} ↗`, "finding");
+    link.title = `Jump to line ${d.line}, column ${d.column}`;
+    link.onclick = () => goTo(d.line, d.column);
+    out.append(link, `\n${d.message}\n`, el("i", `Suggested fix: ${d.suggestion}\n\n`));
+  }
+  out.append(el("b", "Compute estimates\n"));
+  for (const f of report.functions) {
+    out.append(`${f.name}  ≈ ${num(f.estimatedCu)} CU\n`, el("i", `Verify ${num(f.verifyCu)} + Execute ${num(f.executeCu)}\n`));
+  }
+  out.append(`\n${report.estimate}\n\n`, el("b", "Runtime assumptions\n"),
+    ...report.runtimeAssumptions.map(rule => `· ${rule}\n`), el("i", `\n${report.scope}\n`));
+  const help = el("a", "Policy reference ↗");
+  help.href = "/docs#analysis";
+  out.append(help);
+}
 function display() {
   selectButton(views, "view", view);
   if (!result) return;
+  $("export-output").hidden = !result.ok || view === "output";
+  $("issues").hidden = !result.report?.warningCount;
+  $("issues").textContent = result.report?.warningCount ?? "";
   out.dataset.view = view;
   out.classList.toggle("error", !result.ok);
   if (!result.ok) {
@@ -101,17 +116,24 @@ function display() {
   } else if (view === "output") {
     const idl = result.idl;
     const count = idl.functions.length;
+    const report = result.report;
+    const review = el("button", `${report.warningCount} warning${report.warningCount === 1 ? "" : "s"} · Review ↗`, "finding");
+    review.onclick = () => { view = "report"; display(); };
     out.replaceChildren(
-      el("i", `$ sustc emit ${file}\n`),
+      el("i", `$ sustc compile ${file}\n`),
       el("b", "✓ Compiled successfully\n\n"),
       `Vault          ${idl.name}\n`,
       `Entry points   ${count} guarded function${count === 1 ? "" : "s"}\n`,
       `State          ${idl.stateLen} bytes\n`,
-      `Generated      Rust + JSON IDL\n`,
+      `Generated      Rust + Sust & Solana IDLs\n`,
+      `Verify + exec  ≈ ${num(Math.max(...report.functions.map(f => f.estimatedCu)))} CU (peak estimate)\n`,
+      "Security       ", review, "\n",
       result.usage ? `Usage          ${result.usage.tokens} source tokens · ${cost(result.usage.chargedAtoms)}\n` : "",
     );
+  } else if (view === "report") {
+    showReport(result.report);
   } else {
-    const text = view === "rust" ? result.rust : JSON.stringify(result.idl, null, 2);
+    const text = view === "rust" ? result.rust : JSON.stringify(result[view], null, 2);
     out.innerHTML = highlight(text);
   }
   out.scrollTop = out.scrollLeft = 0;
@@ -129,12 +151,7 @@ function failed(error) {
   display();
 }
 $("jump").onclick = () => {
-  if (!locationError) return;
-  const [line, column] = locationError;
-  const offset = src.value.split("\n").slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + column - 1;
-  src.focus();
-  src.setSelectionRange(offset, offset + 1);
-  src.scrollTop = (line - 1) * parseFloat(getComputedStyle(src).lineHeight) - src.clientHeight / 2;
+  if (locationError) goTo(...locationError);
 };
 const key = $("developer-key");
 const access = fetch("/api/agent-access").then(async response => {
@@ -251,7 +268,8 @@ async function run(command, automatic = false) {
       out.textContent = `Formatted. ${cost(data.usage?.chargedAtoms ?? "0")}. Compile to inspect the updated program.`;
     } else {
       result = data;
-      status("Compiled successfully", "ok");
+      const warnings = result.report.warningCount;
+      status(warnings ? `Compiled · ${warnings} warning${warnings === 1 ? "" : "s"}` : "Compiled successfully", warnings ? "warn" : "ok");
       display();
     }
   } catch (e) {
@@ -303,13 +321,21 @@ $("reset-source").onclick = () => {
 };
 $("run").onclick = () => run("compile");
 $("fmt").onclick = () => run("fmt");
-$("save").onclick = () => {
-  if (src.disabled) return;
+function download(content, filename, type) {
   const link = el("a", "");
-  link.href = URL.createObjectURL(new Blob([src.value], { type: "text/plain" }));
-  link.download = file;
+  link.href = URL.createObjectURL(new Blob([content], { type }));
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+$("save").onclick = () => {
+  if (!src.disabled) download(src.value, file, "text/plain");
+};
+$("export-output").onclick = () => {
+  if (!result?.ok || view === "output") return;
+  const ext = { rust: "rs", idl: "json", solanaIdl: "solana.json", report: "audit.json" }[view];
+  const text = view === "rust" ? result.rust : JSON.stringify(result[view], null, 2);
+  download(text, file.replace(/\.sust$/, `.${ext}`), view === "rust" ? "text/plain" : "application/json");
 };
 src.oninput = () => {
   invalidate();
@@ -344,7 +370,9 @@ function expand(on) {
 }
 $("expand-ide").onclick = () => expand(!$("try").classList.contains("expanded"));
 paint();
-run("compile", true);
+const requested = new URLSearchParams(location.search).get("example");
+if (requested && [...files.options].some(option => option.value === requested)) loadFile(requested);
+else run("compile", true);
 
 // All performance and test data comes from the published measurement run.
 function row(id, name, description) {

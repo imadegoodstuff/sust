@@ -1,7 +1,7 @@
 /-
-  Constant folding, the one transformation `sustc` applies before it
-  generates code (`check.rs`: `fold_int`, the bool case next to it, and `!`
-  of a known bool).
+  Model of constant folding (`check.rs`: `fold_int`, the bool case next
+  to it, and `!` of a known bool). The separate arithmetic lemma covers
+  the power-of-two lowering in `gen.rs`, not all backend optimizations.
 
   Main result
     `fold_correct`   if folding succeeds, the folded expression has the same
@@ -15,6 +15,13 @@
 import Sust.Lang
 
 namespace Sust
+
+/-- For a successful unsigned numerator, the backend's shift and mask
+    agree with checked arithmetic. The extractor restricts k to 0..63. -/
+theorem power_two_lowering (x k : Nat) :
+    arith .div x (2 ^ k) = .ok (.u64 (x >>> k)) ∧
+    arith .rem x (2 ^ k) = .ok (.u64 (x &&& (2 ^ k - 1))) := by
+  simp [arith, Nat.shiftRight_eq_div_pow, Nat.and_two_pow_sub_one_eq_mod]
 
 /-- The value of a literal. -/
 def lit? : Expr → Option Val
@@ -40,6 +47,7 @@ def foldBin (op : BinOp) (a b : Expr) : Option Expr :=
     else some (.bin op a b)
 
 def fold : Expr → Option Expr
+  | .tokenBalance e => (fold e).map .tokenBalance
   | .not e =>
     match fold e with
     | some e' =>
@@ -113,6 +121,11 @@ theorem fold_correct : ∀ (e e' : Expr), fold e = some e' → ∀ env : Env, ev
   | state f => intro e' h env; simp only [fold] at h; cases h; rfl
   | now => intro e' h env; simp only [fold] at h; cases h; rfl
   | balance => intro e' h env; simp only [fold] at h; cases h; rfl
+  | tokenBalance e ih =>
+    intro e' h env
+    simp [fold] at h
+    obtain ⟨a, ha, rfl⟩ := h
+    simp only [eval, ih a ha env]
   | not e ih =>
     intro e' h env
     simp only [fold] at h
@@ -141,5 +154,36 @@ theorem fold_literal (e e' : Expr) (v : Val) (h : fold e = some e') (hl : lit? e
     (env : Env) : eval env e = .ok v := by
   rw [← fold_correct e e' h env]
   exact eval_lit hl env
+
+/-- A total optimization pass on already accepted code. On a folding error
+    keep the original expression; this is not the compiler's rejection policy. -/
+def optimize (e : Expr) : Expr := (fold e).getD e
+
+theorem optimize_eval (env : Env) (e : Expr) : eval env (optimize e) = eval env e := by
+  unfold optimize
+  cases h : fold e with
+  | none => rfl
+  | some a => exact fold_correct e a h env
+
+def optimizeStmt : Stmt → Stmt
+  | .skip => .skip
+  | .seq a b => .seq (optimizeStmt a) (optimizeStmt b)
+  | .let_ x e => .let_ x (optimize e)
+  | .set f e => .set f (optimize e)
+  | .require e c => .require (optimize e) c
+  | .ite c a b => .ite (optimize c) (optimizeStmt a) (optimizeStmt b)
+  | .transfer a n => .transfer (optimize a) (optimize n)
+  | .transferToken a b n => .transferToken (optimize a) (optimize b) (optimize n)
+
+/-- Whole bodies, including errors, short-circuit conditions and payment effects. -/
+theorem optimize_correct (s : Stmt) (env : Env) :
+    exec env (optimizeStmt s) = exec env s := by
+  induction s generalizing env <;> simp_all only [optimizeStmt, exec, optimize_eval]
+
+theorem optimize_sound {s : Stmt} {Γ Γ' : Ctx} {env : Env}
+    (h : check Γ s = some Γ') (ok : EnvOk Γ env) :
+    SoundS Γ' (exec env (optimizeStmt s)) := by
+  rw [optimize_correct]
+  exact exec_sound s Γ Γ' env h ok
 
 end Sust

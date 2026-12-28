@@ -9,6 +9,8 @@
   <meta property="og:title" content="Sust — A post-quantum language for Solana">
   <meta property="og:description" content="Edit a vault, compile it with sustc and inspect the generated Rust in your browser.">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="https://sustlanguage.com/">
+  <link rel="canonical" href="https://sustlanguage.com/">
   <link rel="icon" href="/mark.svg?v=2">
   <link rel="alternate" href="/llms.txt" type="text/plain" title="Sust for AI agents">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="/fonts/geist.woff2">
@@ -48,7 +50,7 @@
       </nav>
       <div class="controls">
         <button class="search" id="find" aria-label="Search site" aria-keyshortcuts="Control+k Meta+k"><svg><use href="#search"/></svg><span>Search</span><kbd id="hotkey">Ctrl K</kbd></button>
-        <a href="#use" class="docs">Docs <svg><use href="#external"/></svg></a>
+        <a href="/docs" class="docs">Docs <svg><use href="#book"/></svg></a>
         <button id="menu-button" class="icon" aria-label="Toggle navigation" aria-controls="nav" aria-expanded="false"><svg><use href="#menu"/></svg></button>
       </div>
     </div>
@@ -104,13 +106,13 @@
 
     <div class="wrap">
       <section id="try" aria-label="Sust playground">
-        <div class="workbench"><h2>Playground<span>.</span></h2><a href="#use">Read the docs <svg><use href="#external"/></svg></a></div>
+        <div class="workbench"><h2>Playground<span>.</span></h2><a href="/docs">Read the docs <svg><use href="#book"/></svg></a></div>
         <div class="ide">
           <div class="toolbar">
             <div class="file-select">
               <img src="/mark.svg" alt="" width="16" height="16">
               <select id="files" aria-label="Example source file">
-                <option>treasury.sust</option><option>vault.sust</option><option>allowance.sust</option><option>token_vault.sust</option><option>split.sust</option>
+                <option>treasury.sust</option><option>restricted.sust</option><option>vault.sust</option><option>allowance.sust</option><option>token_vault.sust</option><option>split.sust</option>
               </select>
               <svg><use href="#down"/></svg>
             </div>
@@ -142,8 +144,11 @@
             <div class="output">
               <div class="views" role="group" aria-label="Compiler views">
                 <button data-view="output" aria-pressed="true"><svg><use href="#terminal"/></svg>Output</button>
+                <button data-view="report" aria-pressed="false">Security <span id="issues" hidden></span></button>
                 <button data-view="rust" aria-pressed="false">Rust</button>
                 <button data-view="idl" aria-pressed="false">IDL</button>
+                <button data-view="solanaIdl" aria-pressed="false">Solana IDL</button>
+                <button id="export-output" class="icon" aria-label="Download output" title="Download output" hidden><svg><use href="#download"/></svg></button>
                 <button data-copy="out" class="icon" aria-label="Copy output" title="Copy output"><svg><use href="#copy"/></svg></button>
               </div>
               <pre id="out" tabindex="0">Loading treasury.sust…</pre>
@@ -158,14 +163,14 @@
             <button id="save" title="Download source" aria-label="Download source"><svg><use href="#download"/></svg><span>Download</span></button>
           </div>
         </div>
-        <p id="privacy">Compile and Format send source to <code>sustc</code> on this server. No wallet required. Build the <code>.so</code> locally with <a href="#compiler">sustc build ↗</a></p>
+        <p id="privacy">Compile and Format send source to <code>sustc</code> on this server. Build the <code>.so</code> locally. <a href="/docs#analysis">Policy checks ↗</a> · <a href="/docs#toolchain">VS Code &amp; tools ↗</a></p>
         <noscript>Enable JavaScript for the playground and recorded benchmarks. <a href="/examples/vault.sust">Download vault.sust</a></noscript>
       </section>
       <div class="stats" aria-label="Verification highlights">
         <a href="#tests"><strong data-k="tests.total.cases">—</strong>Signature test cases</a>
         <a href="#tests"><strong data-k="tests.total.differences">—</strong>Verifier differences</a>
         <a href="#checks"><strong data-k="passed">—</strong>Local validator checks</a>
-        <a href="#proofs"><strong data-k="proofs.theorems">—</strong>Lean 4 theorems</a>
+        <a href="#proofs"><strong>40</strong>Lean 4 theorems</a>
       </div>
 
       <section id="language" class="block">
@@ -212,8 +217,8 @@
           </details>
           <details id="compiler">
             <summary>Compiler pipeline <small>.sust → Rust → sBPF v3</small></summary>
-            <p><code>sustc</code> lexes, parses, resolves names, checks types and folds constants. It emits Rust linked to <code>sust-runtime</code>, then runs <code>cargo build-sbf --arch v3</code>. The IDL describes function selectors, parameters, state layout and errors.</p>
-            <p><span data-k="compiler.lines">—</span> lines of Rust including tests · <span data-k="compiler.dependencies">—</span> compiler dependencies · <span data-k="compiler.unitTests">—</span> unit tests · <span data-k="compiler.rejectedPrograms">—</span> rejection fixtures.</p>
+            <p><code>sustc</code> checks types, payment constraints and arithmetic ranges, then optimizes and emits Rust. <code>build --verify</code> checks the extracted IDL and Rust in Lean before running <code>cargo build-sbf --arch v3</code>. <a href="/docs#analysis">Read the compiler checks ↗</a></p>
+            <p>Recorded benchmark build: <span data-k="compiler.lines">—</span> lines of Rust including tests · <span data-k="compiler.dependencies">—</span> compiler dependencies · <span data-k="compiler.unitTests">—</span> unit tests · <span data-k="compiler.rejectedPrograms">—</span> rejection fixtures.</p>
             <div id="sizes"></div>
           </details>
         </div>
@@ -248,11 +253,13 @@
         <div>
           <div class="label">03 / Formal verification</div>
           <h2>Checked in Lean 4.</h2>
-          <p class="lead"><span data-k="proofs.theorems">—</span> theorems over a hand-written model of the core language and call protocol. No <code>sorry</code> or added axioms.</p>
-          <p>These proofs do not cover SPL operations, generated Rust, the on-chain verifier or the full compiler. Signature validity is an assumption of the model.</p>
-          <a href="#limits">Security boundaries <svg><use href="#arrow"/></svg></a>
+          <p class="lead">40 theorems cover the language model, payments, authorization and checks on extracted compiler output. No <code>sorry</code> or added axioms.</p>
+          <p>Run <code>sustc build vault.sust --verify</code> to validate a concrete Rust and IDL pair. The extractor, signature implementation, full compiler and sBPF binary are not formally proved.</p>
+          <a href="/docs#verification">Verify a build <svg><use href="#arrow"/></svg></a>
         </div>
         <div class="reference proofs">
+          <details id="certify"><summary>certify</summary><p>Connect checked layout, dispatch, typed accesses and modeled effects to one extracted IDL and generated Rust pair.</p><a href="/proofs/Artifact.lean" target="_blank" rel="noopener">View proof ↗</a></details>
+          <details id="transact_commit"><summary>transact_commit</summary><p>A modeled commit requires authority and any required cosigner, a valid stored signature and the current nonce. The call consumes that nonce exactly once.</p><a href="/proofs/Effects.lean" target="_blank" rel="noopener">View proof ↗</a></details>
           <details open id="exec_sound"><summary>exec_sound</summary><p>In a well-typed environment a checked core statement preserves types or returns a defined error, never a stuck state.</p><a href="/proofs/Lang.lean" target="_blank" rel="noopener">View proof ↗</a></details>
           <details id="fold_correct"><summary>fold_correct</summary><p>Whenever constant folding succeeds, the result evaluates to the same value or error in every environment.</p><a href="/proofs/Fold.lean" target="_blank" rel="noopener">View proof ↗</a></details>
           <details id="transfer_exact"><summary>transfer_exact</summary><p>A successful model transfer pays at most the available balance and deducts exactly the amount recorded.</p><a href="/proofs/Lang.lean" target="_blank" rel="noopener">View proof ↗</a></details>
@@ -267,6 +274,8 @@
           <div class="label">04 / Documentation</div>
           <h2>From source to Solana.</h2>
           <p class="lead">Use a project checkout on Linux or WSL with Rust, Node 22+, the Solana CLI and <code>cargo-build-sbf</code>.</p>
+          <p><a href="/docs#install">Full installation guide <svg><use href="#arrow"/></svg></a></p>
+          <p><a href="/downloads/sust-0.1.0.vsix" download>VS Code extension <svg><use href="#download"/></svg></a> · <a href="/docs#toolchain">LSP, debugging &amp; packages ↗</a></p>
           <p>Start a local validator separately. The CLI uses <code>localhost</code> by default. Use a funded local test payer and keep key files outside the project.</p>
           <a href="/examples/vault.sust" download>Download vault.sust <svg><use href="#download"/></svg></a>
         </div>
@@ -323,20 +332,20 @@ bash scripts/lean-audit.sh</pre>
           </div>
         </div>
         <div class="reference">
-          <div class="endpoint"><code id="url">https://sust.fly.dev/mcp</code><button class="icon" data-copy="url" aria-label="Copy endpoint" title="Copy endpoint"><svg><use href="#copy"/></svg></button></div>
+          <div class="endpoint"><code id="url">https://sustlanguage.com/mcp</code><button class="icon" data-copy="url" aria-label="Copy endpoint" title="Copy endpoint"><svg><use href="#copy"/></svg></button></div>
           <div class="snippets agent-config">
             <div class="views">mcp.json <button class="icon" data-copy="mcp-config" aria-label="Copy MCP config" title="Copy MCP config"><svg><use href="#copy"/></svg></button></div>
             <pre id="mcp-config">{
   "mcpServers": {
     "sust": {
-      "url": "https://sust.fly.dev/mcp"
+      "url": "https://sustlanguage.com/mcp"
     }
   }
 }</pre>
           </div>
-          <details><summary>Try a prompt</summary><p id="prompt">Use sust_examples to load vault.sust, explain its guarded function, check it with sust_check and compile it with sust_compile. Show the IDL. Do not sign or submit any transactions.</p><button data-copy="prompt">Copy prompt <svg><use href="#copy"/></svg></button></details>
-          <details><summary>Hosted tools <small>12 tools</small></summary>
-            <p><code>sust_info</code>, <code>sust_quote</code>, <code>sust_examples</code>, <code>sust_check</code>, <code>sust_fmt</code>, <code>sust_compile</code>, <code>sust_vault_address</code>, <code>sust_init_vault</code>, <code>sust_call_message</code>, <code>sust_verify</code>, <code>sust_build_call</code>, <code>sust_decode_account</code></p>
+          <details><summary>Try a prompt</summary><p id="prompt">Use the sust_design prompt to write a vault with one fixed recipient and a per-payment cap of 1,000,000 lamports. Start from restricted.sust. Quote first, ask before any charge, compile with sust_compile and explain the policy report and CU estimate. Do not sign or submit any transactions.</p><button data-copy="prompt">Copy prompt <svg><use href="#copy"/></svg></button></details>
+          <details><summary>Hosted tools <small>13 tools + 1 prompt</small></summary>
+            <p><code>sust_info</code>, <code>sust_quote</code>, <code>sust_examples</code>, <code>sust_check</code>, <code>sust_audit</code>, <code>sust_fmt</code>, <code>sust_compile</code>, <code>sust_vault_address</code>, <code>sust_init_vault</code>, <code>sust_call_message</code>, <code>sust_verify</code>, <code>sust_build_call</code>, <code>sust_decode_account</code></p>
           </details>
           <details><summary>Local signing <small>stdio</small></summary><p>Run <code>node js/server.js --stdio</code> with <code>sustc</code> on your PATH. This adds <code>sust_keygen</code> and <code>sust_sign</code> using local key files. Never paste a secret into hosted tools.</p></details>
         </div>
@@ -344,13 +353,14 @@ bash scripts/lean-audit.sh</pre>
       <details id="limits">
         <summary>Developer preview · Scope &amp; limitations</summary>
         <p>Unaudited. No mainnet deployment by this project. The displayed measurements are local, not public network results. An upgrade authority can replace a deployed program.</p>
-        <p>Sust supports classic SPL Token and System operations, not Token-2022, arbitrary program calls, loops, helper functions or address literals. Only pure SLH-DSA-SHA2-128s is supported. The Solana fee payer still uses Ed25519.</p>
+        <p>Sust supports classic SPL Token and System operations, not Token-2022, arbitrary program calls, loops, helper functions or address literals. Vaults require SLH-DSA-SHA2-128s, optionally with an Ed25519 cosigner. ML-DSA is for offline file approvals. The Solana fee payer still uses Ed25519.</p>
         <p>Messages do not bind a cluster. Identical deployments with matching vault, nonce and arguments could accept the same signature across clusters. Use distinct keys and program IDs. The model assumes a correct signature predicate and does not establish cryptographic security.</p>
       </details>
       <footer>
         <a class="logo" href="#top"><img src="/mark.svg" width="25" height="25" alt="">Sust</a>
         <span>MIT License</span>
-        <a href="#use">Documentation</a><a href="#try">Playground</a><a href="#top">Back to top ↑</a>
+        <a href="https://github.com/imadegoodstuff/sust" target="_blank" rel="noopener">GitHub <svg><use href="#external"/></svg></a>
+        <a href="/docs">Documentation</a><a href="#try">Playground</a><a href="#top">Back to top ↑</a>
       </footer>
     </div>
   </main>

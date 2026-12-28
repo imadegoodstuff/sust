@@ -22,8 +22,8 @@
     not share a hash is the collision resistance of SHA-256.
 
   Main results, for every sequence of instructions from the empty state
-    `authorized`   every call that ran was presented together with a valid
-                   signature for exactly that call at exactly that nonce
+    `authorized`   for every logged call, `valid` accepts a signature for
+                   the call hash and the logged nonce
     `no_replay`    no nonce ran twice
     `every_nonce`  the vault's nonce is the number of calls that ran
 -/
@@ -113,7 +113,7 @@ def run (P : Params Sig Call) (s : State Sig Call) : List (Action Sig Call) → 
 /-- What holds in every reachable state. -/
 structure Inv (P : Params Sig Call) (s : State Sig Call) : Prop where
   verified : ∀ a ss, s.sessions a = some ss → ss.status = .verified →
-    ∃ sig, P.valid ss.nonce ss.callHash sig = true
+    ∃ sig, ss.sig = some sig ∧ P.valid ss.nonce ss.callHash sig = true
   log_lt : ∀ e, e ∈ s.log → e.1 < s.nonce
   log_nodup : (s.log.map Prod.fst).Nodup
   log_signed : ∀ e, e ∈ s.log → ∃ sig, P.valid e.1 (P.hash e.2) sig = true
@@ -126,7 +126,8 @@ theorem inv_init (P : Params Sig Call) : Inv P (init : State Sig Call) :=
 /-- Replacing one session keeps the invariant if the new session keeps its part. -/
 theorem inv_sessions (P : Params Sig Call) (s : State Sig Call) (inv : Inv P s) (a : Nat)
     (new : Option (Session Sig))
-    (hnew : ∀ ss, new = some ss → ss.status = .verified → ∃ sig, P.valid ss.nonce ss.callHash sig = true) :
+    (hnew : ∀ ss, new = some ss → ss.status = .verified →
+      ∃ sig, ss.sig = some sig ∧ P.valid ss.nonce ss.callHash sig = true) :
     Inv P { s with sessions := upd s.sessions a new } := by
   refine ⟨fun b ss h hv => ?_, inv.log_lt, inv.log_nodup, inv.log_signed, inv.log_len⟩
   by_cases hb : b = a
@@ -162,7 +163,7 @@ theorem inv_verify (P : Params Sig Call) (s : State Sig Call) (a : Nat) (inv : I
         refine inv_sessions P s inv a _ (fun ss' h hv => ?_)
         cases h
         by_cases hval : P.valid ss.nonce ss.callHash sig = true
-        · exact ⟨sig, hval⟩
+        · exact ⟨sig, hsig, hval⟩
         · simp [hval] at hv
       · exact inv
     · exact inv
@@ -176,7 +177,7 @@ theorem inv_execute (P : Params Sig Call) (s : State Sig Call) (a : Nat) (call :
     split
     · rename_i hc
       obtain ⟨hver, hn, hh⟩ := hc
-      obtain ⟨sig, hsig⟩ := inv.verified a ss hs hver
+      obtain ⟨sig, _, hsig⟩ := inv.verified a ss hs hver
       refine ⟨fun b ss' h hv => ?_, fun e he => ?_, ?_, fun e he => ?_, ?_⟩
       · by_cases hb : b = a
         · simp [upd, hb] at h
@@ -219,7 +220,7 @@ theorem inv_run (P : Params Sig Call) : ∀ (acts : List (Action Sig Call)) (s :
   | nil => intro s h; exact h
   | cons a rest ih => intro s h; exact ih (step P s a) (inv_step P s a h)
 
-/-- Every call that ran had a valid signature for exactly that call at exactly that nonce. -/
+/-- The predicate holds for the hash and nonce; no injectivity of `hash` is assumed. -/
 theorem authorized (P : Params Sig Call) (acts : List (Action Sig Call)) (n : Nat) (call : Call)
     (h : (n, call) ∈ (run P init acts).log) : ∃ sig, P.valid n (P.hash call) sig = true :=
   (inv_run P acts init (inv_init P)).log_signed (n, call) h

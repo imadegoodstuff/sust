@@ -1,9 +1,17 @@
 #!/usr/bin/env node
 // sust: use a deployed Sust program from the command line.
 //
-//   node cli.js keygen --out key.json
+//   node cli.js keygen --out key.json [--algorithm slh-dsa-sha2-128s+ed25519 --ed25519 ADDRESS]
+//   node cli.js export-key --key key.json --out public.json
+//   node cli.js export-vault --program ID --idl program.json --key public.json --out state.json
+//   node cli.js migration-plan --program ID --idl program.json --from old.json --to new.json --amount LAMPORTS --out plan.json
+//   node cli.js verify-migration --program ID --idl program.json --from old.json --to new.json --amount LAMPORTS --plan plan.json
+//   For TokenVault use --mint MINT --limit UNITS instead of --amount. See KEYS.md.
+//   node cli.js offline-keygen --out offline.json
+//   node cli.js offline-sign --key offline.json --input FILE --out signature.json
+//   node cli.js offline-verify --key public.json --input FILE --signature signature.json
 //   node cli.js init   --program ID --key key.json
-//   node cli.js call   --program ID --idl program.json --key key.json FN [name=value ...]
+//   node cli.js call   --program ID --idl program.json --key key.json [--hybrid-signer FILE] FN [name=value ...]
 //   node cli.js show   --program ID --idl program.json --key key.json
 //   node cli.js token-account --program ID --key key.json --mint MINT
 //   node cli.js verify-build  --program ID --so program.so
@@ -38,11 +46,12 @@ function fail(msg) {
 
 /** `--name value` options and everything else, in order. */
 function parse(argv) {
-  const opts = {};
+  const opts = Object.create(null);
   const rest = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i].startsWith("--")) {
-      if (i + 1 >= argv.length) fail(`${argv[i]} needs a value`);
+      if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) fail(`${argv[i]} needs a value`);
+      if (Object.hasOwn(opts, argv[i].slice(2))) fail(`duplicate option ${argv[i]}`);
       opts[argv[i].slice(2)] = argv[++i];
     } else {
       rest.push(argv[i]);
@@ -60,15 +69,40 @@ function need(name) {
 }
 const connection = () => new Connection(CLUSTERS[opts.url ?? "localhost"] ?? opts.url, "confirmed");
 const programId = () => new PublicKey(need("program"));
-const idl = () => JSON.parse(fs.readFileSync(need("idl"), "utf8"));
-function keys() {
-  const k = JSON.parse(fs.readFileSync(need("key"), "utf8"));
-  return { publicKey: Buffer.from(k.publicKey, "hex"), secretKey: k.secretKey ? Buffer.from(k.secretKey, "hex") : null };
+function readJson(file) {
+  const text = fs.readFileSync(file, "utf8");
+  try {
+    return JSON.parse(text);
+  } catch {
+    fail(`invalid JSON in ${file}`); // JSON.parse errors can include key material.
+  }
+}
+const idl = () => readJson(need("idl"));
+const keys = () => sust.parseVaultKey(readJson(need("key")));
+function writeJson(data) {
+  const out = need("out");
+  const text = JSON.stringify(data, (_, v) => typeof v === "bigint" ? v.toString() : v, 2);
+  fs.writeFileSync(out, text + "\n", { flag: "wx", mode: 0o600 });
+  console.log(`written to ${out}`);
+}
+function signer(file) {
+  const bytes = readJson(file);
+  if (!Array.isArray(bytes) || bytes.length !== 64 || !bytes.every((x) => Number.isInteger(x) && x >= 0 && x <= 255)) {
+    fail(`invalid Solana keypair in ${file}`);
+  }
+  return Keypair.fromSecretKey(Uint8Array.from(bytes));
 }
 function payer() {
   const file = opts.payer ?? path.join(os.homedir(), ".config", "solana", "id.json");
   if (!fs.existsSync(file)) fail(`no fee payer at ${file}: use --payer or run solana-keygen new`);
-  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+  return signer(file);
+}
+
+function migrationOptions() {
+  return {
+    programId: programId(), idl: idl(), from: readJson(need("from")), to: readJson(need("to")),
+    amount: opts.amount, limit: opts.limit, mint: opts.mint === undefined ? undefined : new PublicKey(opts.mint),
+  };
 }
 
 /** A command-line value as the type the function expects. */
@@ -94,18 +128,62 @@ const commands = {
   async keygen() {
     const out = need("out");
     if (fs.existsSync(out)) fail(`${out} exists; a key is never overwritten`);
-    const k = sust.keygen();
-    fs.writeFileSync(out, JSON.stringify({ publicKey: k.publicKey.toString("hex"), secretKey: k.secretKey.toString("hex") }), { mode: 0o600 });
-    console.log(`public key ${k.publicKey.toString("hex")}\nwritten to ${out}`);
+    const options = { algorithm: opts.algorithm ?? sust.SLH };
+    if (opts.ed25519 !== undefined) options.ed25519 = opts.ed25519;
+    const k = sust.generateVaultKey(options);
+    // Preserve the exact two-field file shape for existing keygen users.
+    if (!opts.algorithm) delete k.algorithm;
+    console.log(`public key ${k.publicKey}`);
+    writeJson(k);
+  },
+
+  async "export-key"() {
+    const k = readJson(need("key"));
+    writeJson(k.algorithm === sust.OFFLINE ? sust.offlinePublic(k) : sust.parseVaultKey(k).config);
+  },
+
+  async "export-vault"() {
+    const [id, iface, k] = [programId(), idl(), keys()];
+    const description = sust.describeVault(id, k.config);
+    const { context, value } = await connection().getAccountInfoAndContext(description.vault);
+    if (!value) fail(`vault ${description.vault} does not exist`);
+    const { nonce, state } = sust.decodeConfiguredVault(id, k.config, value, iface);
+    writeJson({ programId: id, contract: iface.name, slot: context.slot, ...description, nonce, state });
+  },
+
+  async "migration-plan"() {
+    writeJson(sust.planMigration(migrationOptions()));
+  },
+
+  async "verify-migration"() {
+    if (!sust.verifyMigrationPlan(readJson(need("plan")), migrationOptions())) fail("migration plan mismatch");
+    console.log("migration plan matches the supplied public configs, program, ABI and arguments");
+  },
+
+  async "offline-keygen"() {
+    writeJson(sust.offlineKeygen());
+  },
+
+  async "offline-sign"() {
+    writeJson(sust.signOffline(readJson(need("key")), fs.readFileSync(need("input"))));
+  },
+
+  async "offline-verify"() {
+    if (!sust.verifyOffline(readJson(need("key")), fs.readFileSync(need("input")), readJson(need("signature")))) {
+      fail("invalid offline signature");
+    }
+    console.log("both offline signatures verified");
   },
 
   async init() {
     const [conn, id, k, p] = [connection(), programId(), keys(), payer()];
-    const vault = sust.vaultAddress(id, k.publicKey);
-    if (await conn.getAccountInfo(vault)) {
+    const { vault } = sust.describeVault(id, k.config);
+    const info = await conn.getAccountInfo(vault);
+    if (info) {
+      sust.decodeConfiguredVault(id, k.config, info);
       console.log(`vault ${vault.toBase58()} already exists`);
     } else {
-      const sig = await sendAndConfirmTransaction(conn, new Transaction().add(sust.initVaultIx(id, p.publicKey, k.publicKey)), [p]);
+      const sig = await sendAndConfirmTransaction(conn, new Transaction().add(sust.initConfiguredVaultIx(id, p.publicKey, k.config)), [p]);
       console.log(`vault    ${vault.toBase58()}\ncreated  ${sig}`);
     }
     console.log(`treasury ${sust.treasuryAddress(id, vault).toBase58()}   (send SOL here)`);
@@ -130,6 +208,7 @@ const commands = {
         programId: id,
         idl: iface,
         keys: k,
+        hybridSigner: opts["hybrid-signer"] ? signer(opts["hybrid-signer"]) : null,
         fn,
         args,
         onProgress: (done, total) => process.stderr.write(`\r  transaction ${done}/${total}`),
@@ -151,11 +230,10 @@ const commands = {
   async show() {
     const [conn, id, k] = [connection(), programId(), keys()];
     const iface = opts.idl ? idl() : null;
-    const vault = sust.vaultAddress(id, k.publicKey);
-    const treasury = sust.treasuryAddress(id, vault);
+    const { vault, treasury } = sust.describeVault(id, k.config);
     const info = await conn.getAccountInfo(vault);
     if (!info) fail(`vault ${vault.toBase58()} does not exist: run init`);
-    const v = sust.decodeVault(info.data, iface);
+    const v = sust.decodeConfiguredVault(id, k.config, info, iface);
     console.log(`vault    ${vault.toBase58()}`);
     console.log(`treasury ${treasury.toBase58()}   ${(await conn.getBalance(treasury)) / LAMPORTS_PER_SOL} SOL`);
     console.log(`nonce    ${v.nonce}`);
@@ -166,7 +244,7 @@ const commands = {
   async "token-account"() {
     const [conn, id, k, p] = [connection(), programId(), keys(), payer()];
     const mint = new PublicKey(need("mint"));
-    const treasury = sust.treasuryAddress(id, sust.vaultAddress(id, k.publicKey));
+    const { treasury } = sust.describeVault(id, k.config);
     const account = sust.associatedTokenAddress(treasury, mint);
     if (!(await conn.getAccountInfo(account))) {
       await sendAndConfirmTransaction(conn, new Transaction().add(sust.createAssociatedTokenIx(p.publicKey, treasury, mint)), [p]);
@@ -206,8 +284,25 @@ const commands = {
   },
 };
 
-if (!commands[command]) {
-  console.error(fs.readFileSync(new URL(import.meta.url), "utf8").split("\n").slice(1, 17).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+if (!Object.hasOwn(commands, command)) {
+  console.error(fs.readFileSync(new URL(import.meta.url), "utf8").split(/\r?\n\r?\n/)[0].split("\n").slice(1).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
   process.exit(2);
 }
-commands[command]().catch((e) => fail(String(e.message ?? e)));
+if (command !== "call" && rest.length) fail(`${command} does not take positional arguments`);
+const allowed = {
+  keygen: ["out", "algorithm", "ed25519"],
+  "export-key": ["key", "out"],
+  "export-vault": ["program", "idl", "key", "out", "url"],
+  "migration-plan": ["program", "idl", "from", "to", "amount", "mint", "limit", "out"],
+  "verify-migration": ["program", "idl", "from", "to", "amount", "mint", "limit", "plan"],
+  "offline-keygen": ["out"],
+  "offline-sign": ["key", "input", "out"],
+  "offline-verify": ["key", "input", "signature"],
+  init: ["program", "key", "url", "payer"],
+  call: ["program", "key", "url", "payer", "idl", "hybrid-signer"],
+  show: ["program", "key", "url", "idl"],
+  "token-account": ["program", "key", "url", "payer", "mint"],
+  "verify-build": ["program", "so", "url"],
+};
+for (const name of Object.keys(opts)) if (!allowed[command].includes(name)) fail(`unknown option --${name} for ${command}`);
+await commands[command]().catch((e) => fail(String(e.message ?? e)));

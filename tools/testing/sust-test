@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Compile and run a Sust vault locally with a mock Call."""
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from susttest import HERE, Vault, build, property_test
+
+
+def compiler(work):
+    if os.environ.get("SUSTC"):
+        return Path(shutil.which(os.environ["SUSTC"]) or os.environ["SUSTC"]).resolve()
+    manifest = HERE.parents[1] / "sustc"
+    binary = work / "sustc"
+    subprocess.run(["rustc", "--edition=2021", manifest / "src/main.rs", "-o", binary],
+                   env=dict(os.environ, CARGO_MANIFEST_DIR=str(manifest)), check=True)
+    return binary
+
+
+def tests(args):
+    property_test.seed = args.seed
+    property_test.indices = range(args.cases) if args.case is None else [args.case]
+    spec = importlib.util.spec_from_file_location("local_suite", args.suite)
+    if spec is None:
+        raise ValueError("expected a Python test file (.py)")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    loader = unittest.TestLoader()
+    if args.filter:
+        loader.testNamePatterns = [f"*{args.filter}*"]
+    suite = loader.loadTestsFromModule(module)
+    if not suite.countTestCases():
+        raise ValueError("no tests selected")
+    sample = f"cases per property={args.cases}" if args.case is None else f"case={args.case}"
+    print(f"seed={args.seed} {sample}", flush=True)
+    result = unittest.TextTestRunner(verbosity=2, failfast=True).run(suite)
+    return int(not result.wasSuccessful())
+
+
+def pairs(items):
+    values = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not value or key in values:
+            raise ValueError(f"expected unique name=value, got {item!r}")
+        values[key] = value
+    return values
+
+
+def boolean(s):
+    if s not in ("true", "false"):
+        raise ValueError(f"expected true or false, got {s!r}")
+    return s == "true"
+
+
+def replay(events, step):
+    index = 0
+    while index < len(events):
+        print(f"  {index + 1:02d} {events[index]}")
+        if step and index + 1 < len(events):
+            command = input("[Enter] next, [p] previous, [c] continue: ").strip()
+            if command == "p":
+                index = max(0, index - 1)
+                continue
+            if command == "c":
+                step = False
+        index += 1
+
+
+def debug(args):
+    wallets = {k: int(v) for k, v in pairs(args.wallet).items()}
+    vault = Vault(balance=args.balance, now=args.now, wallets=wallets)
+    for name, spec in pairs(args.token).items():
+        amount, mint, owner = spec.split(":")
+        if owner not in ("owned", "other"):
+            raise ValueError("token ownership must be owned or other")
+        vault.token(name, int(amount), mint=mint, owned=owner == "owned")
+    print("initial", json.dumps(vault.snapshot()))
+    failed = False
+    for call in args.call:
+        name, *items = " ".join(call).split()
+        values = pairs(items)
+        for p in vault.function(name)["params"]:
+            key = p["name"]
+            if key in values:
+                parse = {"u64": int, "bool": boolean, "address": str}[p["type"]]
+                values[key] = parse(values[key])
+        if vault.call(name, values, expect=None) != "ok":
+            failed = True
+        replay(vault.trace, args.step)
+        print("after", json.dumps(vault.snapshot()))
+    return int(failed)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    test = commands.add_parser("test", help="run a trusted local unittest suite")
+    test.add_argument("source", type=Path)
+    test.add_argument("suite", type=Path)
+    test.add_argument("--filter", help="select tests by name substring")
+    test.add_argument("--seed", type=int, default=1)
+    count = test.add_mutually_exclusive_group()
+    count.add_argument("--cases", type=int, default=100)
+    count.add_argument("--case", type=int, help="replay a single zero-based index per property")
+    dbg = commands.add_parser("debug", help="trace a sequence of local calls")
+    dbg.add_argument("source", type=Path)
+    dbg.add_argument("--balance", type=int, default=0)
+    dbg.add_argument("--now", type=int, default=0)
+    dbg.add_argument("--wallet", action="append", default=[], metavar="NAME=AMOUNT")
+    dbg.add_argument("--token", action="append", default=[], metavar="NAME=AMOUNT:MINT:owned|other")
+    dbg.add_argument("--call", action="append", nargs="+", required=True, metavar="FUNCTION_OR_ARG")
+    dbg.add_argument("--step", action="store_true", help="step through each recorded call")
+    args = parser.parse_args()
+    if args.command == "test" and (args.cases < 1 or (args.case is not None and args.case < 0)):
+        parser.error("--cases must be positive and --case must be non-negative")
+    try:
+        # Keep ephemeral compiler output off the source mount (especially on WSL).
+        with tempfile.TemporaryDirectory(prefix="sust-test-") as folder:
+            work = Path(folder)
+            build(args.source, compiler(work), work)
+            return tests(args) if args.command == "test" else debug(args)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, EOFError) as e:
+        print(f"sust-test: {args.source}: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

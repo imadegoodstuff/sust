@@ -1,8 +1,16 @@
 # Only what the Dockerfile copies.
 *
 !sustc
+!runtime/Cargo.toml
+!runtime/src/lib.rs
+!crates/sust-slh/Cargo.toml
+!crates/sust-slh/src/lib.rs
 !examples
 !proofs/Sust/*.lean
+!LICENSE
+!editors/vscode
+editors/vscode/dist
+editors/vscode/test
 !js
 js/node_modules
 js/bin

@@ -1,0 +1,38 @@
+{
+  "Sust vault": {
+    "prefix": "vault",
+    "body": [
+      "vault ${1:Payments} {",
+      "\tguarded fn ${2:pay}(to: address, amount: u64) {",
+      "\t\trequire amount > 0",
+      "\t\ttransfer(to, amount)$0",
+      "\t}",
+      "}"
+    ],
+    "description": "Vault with a guarded SOL payment"
+  },
+  "Guarded function": {
+    "prefix": ["guarded", "gfn"],
+    "body": ["guarded fn ${1:pay}(${2:to: address, amount: u64}) {", "\t$0", "}"]
+  },
+  "Vault state": {
+    "prefix": "state",
+    "body": ["state {", "\t${1:spent}: ${2|u64,bool,address|},", "\t$0", "}"]
+  },
+  "Vault constant": {
+    "prefix": "const",
+    "body": "const ${1:LIMIT}: ${2:u64} = ${3:1_000}"
+  },
+  "Require a condition": {
+    "prefix": "require",
+    "body": "require ${1:amount > 0}"
+  },
+  "Transfer SOL": {
+    "prefix": "transfer",
+    "body": "transfer(${1:to}, ${2:amount})"
+  },
+  "Transfer SPL tokens": {
+    "prefix": "transfer_token",
+    "body": "transfer_token(${1:self.reserve}, ${2:to}, ${3:amount})"
+  }
+}

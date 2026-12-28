@@ -45,11 +45,30 @@ Solana, no precompile and no one-time keys.
 sustc build examples/allowance.sust     # deploy/allowance.so + deploy/allowance.json
 ```
 
-Website, with the compiler to try, and hosted MCP server: https://sust.fly.dev
+[Website](https://sustlanguage.com/) · [Documentation](https://sustlanguage.com/docs) · [Playground](https://sustlanguage.com/#try) · [MCP](https://sustlanguage.com/mcp)
 
-**Status: unaudited, not deployed to mainnet by this project. A Lean
-model of the language and the protocol is proved; the Rust itself is tested,
-not proved. Do not put funds you care about behind it.**
+**Status: unaudited, not deployed to mainnet by this project. Lean checks
+properties of a language model and extracted artifacts, not the complete
+Rust implementation or sBPF binary. Do not put funds you care about behind it.**
+
+## Developer quickstart
+
+```sh
+cargo install --path sustc
+sustc check examples/vault.sust                    # signed, but unrestricted recipient
+sustc audit examples/restricted.sust --strict      # JSON diagnostics + CU per function
+sustc compile examples/restricted.sust             # Rust, two IDLs and report
+```
+
+Try [the Playground](https://sustlanguage.com/?example=restricted.sust#try)
+or [download the VS Code extension](https://sustlanguage.com/downloads/sust-0.1.0.vsix).
+In VS Code user settings set `sust.compilerPath` to a trusted absolute path.
+
+- [VS Code & stdio LSP](editors/vscode/README.md): completion, hover, live diagnostics and formatting.
+- [Debugger and test runner](tools/testing/README.md): step through generated Rust with a mock runtime; deterministic property tests.
+- [Source packages](tools/packages/README.md): locked local and vendored declarations, not a remote registry.
+- [Key configurations](js/KEYS.md): SLH-DSA or hybrid SLH-DSA + Ed25519, offline migration plans and separate SLH-DSA + ML-DSA-65 file approvals.
+- [AI assistant](https://sustlanguage.com/docs#agents): `sust_design` in an MCP client, or `node tools/assistant/sust-ai.mjs --verify "Your goal"` with `SUST_AI_URL`, `SUST_AI_MODEL` and optional `SUST_AI_KEY`. The CLI sends the goal, example and compile feedback to your configured chat-completions provider, up to three calls. It does not execute or deploy drafts.
 
 ## The language
 
@@ -107,12 +126,18 @@ nonce; it is the same in every program.
 
 ```sh
 sustc check program.sust      # errors as file:line:col, with the line and a caret
+sustc audit program.sust      # JSON policy report; --strict exits nonzero on warnings
+sustc compile program.sust    # one JSON bundle: idl, solanaIdl, report, rust
 sustc emit  program.sust      # the generated Rust
 sustc idl   program.sust      # the interface: functions, parameters, state layout, require lines
 sustc build program.sust      # the .so and the interface, in deploy/
 sustc fmt   program.sust      # the program in the standard layout; --write, --check
 ```
 
+`build` also writes `<name>.audit.json` and `<name>.solana.json`.
+Bind the [Solana IDL](sustc/SOLANA.md) using `--program-id ADDRESS`; the
+default is unbound. The generator propagates immutable copies, eliminates
+constant branches and simplifies identities while keeping checked evaluation.
 `build` targets sBPF v3: devnet and mainnet no longer accept deployments of
 v0, v1 or v2. `fmt` keeps comments and blank lines, and the formatted program
 compiles to the same code; the tests check that for every example.
@@ -122,6 +147,25 @@ program.sust:7:13: error: 'amount' cannot be assigned: variables are fixed once 
                 amount = balance() / 2
                 ^
 ```
+
+### Policy checks
+
+`check` and `build` print warnings; `audit` returns structured diagnostics.
+S100 rejects an unsigned entry. S101 checks a recipient against entry state,
+S102 flags constant-true requirements and S103 asks for a static spending cap.
+S201–203 report arithmetic ranges that may require a runtime abort. S301
+marks writes after transfers, not a proof of reentrancy. S401 checks selected
+runtime source files against the compiler baseline at build time. S402 checks
+for shared program IDs across explicitly supplied deployment targets:
+
+```sh
+sustc audit examples/restricted.sust --strict \
+  --target "devnet:$DEV_PROGRAM" --target "mainnet:$MAIN_PROGRAM"
+```
+
+Checks are conservative and do not infer your intended policy. CU estimates
+combine a recorded Verify sample with an operation-weighted Execute estimate;
+they exclude session setup, uploads and fees. See [the rules](https://sustlanguage.com/docs#analysis).
 
 ## What is here
 
@@ -166,28 +210,36 @@ create your vault with other keys.
 
 ## Proved
 
-`proofs/` holds a Lean 4 model of the language (`Sust/Lang.lean`), of constant
-folding (`Sust/Fold.lean`) and of the call protocol (`Sust/Protocol.lean`):
-27 theorems, about 1,000 lines, no `sorry`, no added axioms, no library
-beyond Lean's own.
+`proofs/` holds a Lean 4 model of the language, optimization, call protocol,
+effects and artifact checker. Run the following with Python 3, elan and the
+Solana tools installed. Use the compiler from the same checkout and a fresh
+output directory. The last command also needs `npm ci --prefix js`.
+
+```sh
+bash scripts/lean-audit.sh
+python3 scripts/verify-artifact.py --self-test
+sustc build examples/restricted.sust --strict --verify --out deploy
+node js/verify-restricted.js deploy
+```
 
 | Theorem | What it says |
 | --- | --- |
-| `exec_sound` | A function the checker accepts cannot go wrong. It ends with every variable and state field holding a value of its declared type, every `u64` within 64 bits, or it stops with one of the four named errors: overflow, division by zero, a failed `require`, a transfer the treasury cannot pay. |
-| `fold_correct` | Constant folding, the one rewrite the compiler applies, does not change what an expression means in any state. |
+| `exec_sound` | A checked model program preserves types or returns a defined error, not a stuck state. |
+| `fold_correct` | Model constant folding preserves expression meaning. |
+| `certify` | Checked extracted bodies have typed accesses, consistent dispatch and a non-overlapping state layout. |
+| `transact_commit` | Modeled commits require authorization, the right nonce and a successful body. |
+| `token_exact` | Modeled token movement requires permission and preserves the stated balance relations. |
 | `transfer_exact` | A transfer never pays more than the treasury held, and the balance goes down by exactly the amount paid. |
 | `authorized` | For any instructions, from anyone, in any order: every call that ran was covered by a valid signature for exactly that call at exactly that nonce. |
 | `no_replay` | No nonce ever runs twice, so a signature runs at most one call. |
 | `nothing_without_signature` | If no valid signature exists, nothing runs. |
 
-```
-bash scripts/lean-audit.sh    # installs nothing; run scripts/lean-setup.sh once first
-```
-
-`transfer_token` and `token_balance` are not in the Lean model yet. The Lean
-definitions were written by hand to follow `sustc` and the runtime.
-They are not generated from the Rust, so Lean would not catch a difference
-between the two; the tests below have to. That the on-chain verifier computes
+`--verify` compares fresh codegen with the actual IDL and Rust inputs, then
+checks their extracted representation in Lean before compiling sBPF. The
+Python extractor is trusted. This does not prove equivalence to the input
+source, real SPL behavior, rustc or the final binary. The local validator
+test separately matches the deployed bytes and exercises the restricted
+fixture with temporary keys. That the on-chain verifier computes
 SLH-DSA is tested, not proved. That SLH-DSA cannot be forged and SHA-256 has
 no collisions are assumptions.
 
@@ -269,7 +321,7 @@ mainnet, gives the treasury of a new vault 1,000 USDC, and runs
 over the limit, refused at `require:32`. The USDC in the treasury is put
 there by the test; nothing here touches mainnet.
 
-The compiler has 14 unit tests, among them 50 programs that must be
+The recorded compiler benchmark included 14 unit tests, among them 50 programs that must be
 rejected at an exact line and column.
 
 ### The runtime
@@ -374,13 +426,13 @@ The steps are there one by one as well: `encodeCall`, `callMessage`,
 
 ```sh
 # hosted: the compiler, addresses, messages, instructions. No keys.
-https://sust.fly.dev/mcp
+https://sustlanguage.com/mcp
 
 # local: the same, plus sust_keygen and sust_sign
 cd js && node server.js --stdio
 ```
 
-`sust_check`, `sust_compile` and `sust_fmt` run `sustc` on a source, so an
+`sust_check`, `sust_audit`, `sust_compile` and `sust_fmt` run `sustc` on a source, so an
 assistant can write Sust and see the compiler's answer. `sust_call_message` and
 `sust_build_call` prepare a call of any compiled program from its interface.
 
@@ -388,7 +440,7 @@ The hosted server has no tool that takes a secret key. In local mode,
 `sust_keygen` writes the key to a file you name and returns only the public
 key, and `sust_sign` reads that file and returns only the signature.
 
-`node mcp-smoke.js http https://sust.fly.dev/mcp` and `node mcp-smoke.js stdio`
+`node mcp-smoke.js http https://sustlanguage.com/mcp` and `node mcp-smoke.js stdio`
 check both.
 
 ## Limits
@@ -401,7 +453,7 @@ check both.
   model. There is no proof that the verifier matches FIPS 205, that the
   generated Rust matches the model, or that the compiler as a whole preserves
   meaning.
-- One parameter set: SLH-DSA-SHA2-128s, pure mode.
+- One on-chain post-quantum parameter set: SLH-DSA-SHA2-128s, pure mode, optionally with an Ed25519 cosigner.
 - The fee payer is an ed25519 key, as for every Solana transaction. Breaking it
   lets an attacker pay fees and open or close that payer's sessions. It does
   not let them call a function.

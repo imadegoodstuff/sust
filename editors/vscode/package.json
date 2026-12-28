@@ -1,0 +1,50 @@
+{
+  "name": "sust",
+  "displayName": "Sust",
+  "version": "0.1.0",
+  "publisher": "sustlanguage",
+  "description": "Language support for Sust vaults: highlighting, snippets, completion, hover, diagnostics and formatting.",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages", "Formatters", "Snippets"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:sust"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Compiler diagnostics, compute estimates and formatting require a trusted workspace.",
+      "restrictedConfigurations": ["sust.compilerPath"]
+    }
+  },
+  "contributes": {
+    "languages": [{
+      "id": "sust",
+      "aliases": ["Sust", "sust"],
+      "extensions": [".sust"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "sust",
+      "scopeName": "source.sust",
+      "path": "./syntaxes/sust.tmLanguage.json"
+    }],
+    "snippets": [{ "language": "sust", "path": "./snippets/sust.json" }],
+    "configuration": {
+      "title": "Sust",
+      "properties": {
+        "sust.compilerPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "restricted": true,
+          "description": "Absolute path to a trusted local sustc executable. Set in User settings only. Leave blank to disable compiler features."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/sust.test.js",
+    "package": "python build.py",
+    "lsp": "node server.js --stdio"
+  }
+}

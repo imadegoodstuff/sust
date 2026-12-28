@@ -1,0 +1,28 @@
+{
+  "name": "Sust",
+  "scopeName": "source.sust",
+  "patterns": [
+    { "name": "comment.line.double-slash.sust", "match": "//.*$" },
+    {
+      "match": "\\b(vault)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": { "1": { "name": "storage.type.sust" }, "2": { "name": "entity.name.type.sust" } }
+    },
+    {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": { "1": { "name": "storage.type.function.sust" }, "2": { "name": "entity.name.function.sust" } }
+    },
+    {
+      "match": "\\b(const)\\s+([A-Za-z_][A-Za-z_0-9]*)",
+      "captures": { "1": { "name": "storage.modifier.sust" }, "2": { "name": "variable.other.constant.sust" } }
+    },
+    { "name": "storage.type.sust", "match": "\\b(vault|state|fn|let|const|bool|address|u64)\\b" },
+    { "name": "storage.modifier.sust", "match": "\\bguarded\\b" },
+    { "name": "keyword.control.sust", "match": "\\b(if|else|require)\\b" },
+    { "name": "variable.language.sust", "match": "\\bself\\b" },
+    { "name": "variable.other.property.sust", "match": "(?<=\\.)[A-Za-z_][A-Za-z_0-9]*" },
+    { "name": "support.function.sust", "match": "\\b(transfer_token|transfer|token_balance|balance|now)\\b" },
+    { "name": "constant.language.boolean.sust", "match": "\\b(true|false)\\b" },
+    { "name": "constant.numeric.sust", "match": "\\b[0-9][0-9_]*\\b" },
+    { "name": "keyword.operator.sust", "match": "&&|\\|\\||[!=<>]=?|[+*/%-]" }
+  ]
+}

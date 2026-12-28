@@ -38,8 +38,9 @@ existing balances first. Local compilation and local stdio remain offline.
 `SUST_ATOMS_PER_TOKEN` is denominated in the mint's smallest units. For
 example, at six decimals and a rate of 10, a successful 49-token compilation
 deducts 490 atoms, or 0.00049 coins, from the prepaid balance. This is an
-example, not the live price. An IDL and Rust returned together count once.
-Check, format and compile are separate source operations. An MCP tool given
+example, not the live price. A compile returning Rust, both IDLs and the
+policy report counts once. Check, standalone audit, format and compile
+are separate source operations. An MCP tool given
 an existing IDL does not need to compile source.
 
 ## Developer and agent workflow

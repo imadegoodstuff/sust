@@ -1,0 +1,2 @@
+// sust-package limits@1.0.0
+    const MAX_COUNT: u64 = 1_000

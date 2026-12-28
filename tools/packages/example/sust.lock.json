@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "entry": "main.sust",
+  "packages": [
+    {
+      "name": "limits",
+      "version": "1.0.0",
+      "path": "vendor/limits.sust",
+      "sha256": "339d39c285c75800c54c580e3b4c9e958ccba870a55a3f5d38c5812daf211b52"
+    },
+    {
+      "name": "counter-reset",
+      "version": "1.1.0",
+      "path": "vendor/reset.sust",
+      "sha256": "064433d1251501633ba4a669d84c69213db59e0d62621e9ecb85e3b853b038fe"
+    }
+  ]
+}
