@@ -20,9 +20,9 @@ for (const page of [home, docs, guide]) {
   assert(page.includes("https://sustlanguage.com/mcp") && page.includes("sust_design"));
 }
 for (const link of docs.matchAll(/href="#([^"]+)"/g)) assert(docs.includes(`id="${link[1]}"`), link[1]);
-for (const name of ["analysis", "verification", "toolchain", "keys"]) assert(docs.includes(`id="${name}"`));
+for (const name of ["analysis", "verification", "toolchain", "keys", "v2", "benchmark"]) assert(docs.includes(`id="${name}"`));
 assert(home.includes('data-view="report"') && home.includes('data-view="solanaIdl"'));
-for (const proof of ["Artifact", "Effects", "Lang", "Fold", "Protocol"]) {
+for (const proof of ["Artifact", "Effects", "Lang", "Fold", "Protocol", "V2", "V2Trace", "Commit"]) {
   assert.match(await text(`/proofs/${proof}.lean`), /theorem /);
 }
 const extension = Buffer.from(await (await request("/downloads/sust-0.1.0.vsix")).arrayBuffer());
@@ -39,6 +39,13 @@ assert.match(good.rust, /fn f_pay/);
 assert.equal(good.report.warningCount, 0);
 assert.equal(good.report.functions.length, good.idl.functions.length);
 assert(good.report.functions.every(f => f.estimatedCu === f.verifyCu + f.executeCu && f.executeCu > 0));
+const typed = await json("/api/compile", { source: await text("/examples/typed_vault.sust") });
+assert(typed.ok && typed.idl.token2022, typed.error);
+const effects = typed.report.functions.find(f => f.name === "pay2022").effects;
+assert.equal(effects.transfers[0].kind, "token2022Transfer");
+assert.equal(effects.transfers[0].amountUpperBound, "1000000");
+assert.equal(effects.accountConstraints[0].constraint, "signer");
+assert.equal((await json("/security-v2.json")).runtime.checks.length, 13);
 const open = { source: "vault V { guarded fn pay(user: address, amount: u64) {\n transfer(user, amount)\n} }" };
 const audit = await json("/api/audit", open);
 assert.deepEqual(audit.report.diagnostics.map(d => [d.code, d.line, d.column]), [["S101", 2, 2], ["S103", 2, 2]]);

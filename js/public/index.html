@@ -112,7 +112,7 @@
             <div class="file-select">
               <img src="/mark.svg" alt="" width="16" height="16">
               <select id="files" aria-label="Example source file">
-                <option>treasury.sust</option><option>restricted.sust</option><option>vault.sust</option><option>allowance.sust</option><option>token_vault.sust</option><option>split.sust</option>
+                <option>treasury.sust</option><option>restricted.sust</option><option>typed_vault.sust</option><option>vault.sust</option><option>allowance.sust</option><option>token_vault.sust</option><option>split.sust</option>
               </select>
               <svg><use href="#down"/></svg>
             </div>
@@ -170,7 +170,7 @@
         <a href="#tests"><strong data-k="tests.total.cases">—</strong>Signature test cases</a>
         <a href="#tests"><strong data-k="tests.total.differences">—</strong>Verifier differences</a>
         <a href="#checks"><strong data-k="passed">—</strong>Local validator checks</a>
-        <a href="#proofs"><strong>40</strong>Lean 4 theorems</a>
+        <a href="#proofs"><strong>62</strong>Lean 4 theorems</a>
       </div>
 
       <section id="language" class="block">
@@ -180,7 +180,7 @@
         <div class="features">
           <article><svg><use href="#shield"/></svg><h3>Guarded calls</h3><p>The signature binds the program, vault, nonce, function and arguments. A successful call consumes that nonce.</p><a href="#guarded">Call protocol <svg><use href="#arrow"/></svg></a></article>
           <article><svg><use href="#braces"/></svg><h3>Checked arithmetic</h3><p>Every number is a <code>u64</code>. Overflow, underflow, division by zero or a failed <code>require</code> rolls back the execution transaction.</p><a href="#try" data-file="allowance.sust">Try an allowance <svg><use href="#arrow"/></svg></a></article>
-          <article><svg><use href="#cube"/></svg><h3>Native SOL &amp; SPL</h3><p>Hold SOL and classic SPL tokens in a treasury. Read balances and set spending limits in the same language.</p><a href="#try" data-file="token_vault.sust">Try a token vault <svg><use href="#arrow"/></svg></a></article>
+          <article><svg><use href="#cube"/></svg><h3>Typed token accounts</h3><p>Bind a mint, treasury PDA and approver before a classic SPL or extension-free Token-2022 payment.</p><a href="#try" data-file="typed_vault.sust">Try a typed vault <svg><use href="#arrow"/></svg></a></article>
         </div>
         <div class="reference">
           <details id="syntax">
@@ -195,7 +195,7 @@
               <dt>require amount &gt; 0</dt><dd>Reject the call if false. The IDL maps the error to the source line.</dd>
               <dt>if condition { } else { }</dt><dd>Branch on a boolean. Supports <code>else if</code>.</dd>
               <dt>transfer(to, amount)</dt><dd>Send lamports from the treasury using the System program.</dd>
-              <dt>transfer_token(from, to, amount)</dt><dd>Transfer base units between classic SPL token accounts. Use token accounts, not wallet addresses.</dd>
+              <dt>transfer_token(from, to, amount)</dt><dd>Transfer base units between matching classic SPL or typed Token-2022 accounts. Use token accounts, not wallet addresses.</dd>
               <dt>now() · balance() · token_balance(account)</dt><dd>Unix seconds, treasury lamports, or token account balance.</dd>
               <dt>+ - * / %</dt><dd>Checked integer arithmetic. No negative literals.</dd>
               <dt>== != &lt; &lt;= &gt; &gt;=</dt><dd>Compare like types. Only numbers have ordering. No chaining.</dd>
@@ -212,8 +212,8 @@
               <dt>03 &nbsp; Verify</dt><dd>Run eight verification stages using <code>sol_sha256</code>, together or across transactions.</dd>
               <dt>04 &nbsp; Execute</dt><dd>Check the call hash, status, nonce and optional hybrid signer. Increment the nonce, run the function and return session rent on success.</dd>
             </dl>
-            <p>The 32-byte message uses context <code>sust-v1</code>. The selector occupies one byte; integers are little-endian, booleans are one byte and addresses are 32 bytes.</p>
-            <pre>SHA-256("SUST-V1/call" || program_id || vault || nonce || SHA-256(selector || args))</pre>
+            <p>Build with <code>--genesis-hash</code> for V2. Each signature binds the cluster pin, algorithm, program, vault, key version, nonce, expiry and exact action. <a href="/docs#v2">V2 protocol &amp; recovery ↗</a></p>
+            <pre>sustc build examples/restricted.sust --verify --genesis-hash "$GENESIS"</pre>
           </details>
           <details id="compiler">
             <summary>Compiler pipeline <small>.sust → Rust → sBPF v3</small></summary>
@@ -227,7 +227,8 @@
       <section id="tests" class="block">
         <div class="label">02 / Benchmarks</div>
         <h2>What a call costs.</h2>
-        <p class="lead">Recorded on <code>solana-test-validator</code> 4.1.2. Each bar shows one transaction against the 1,400,000 compute unit limit. Costs vary with the signature.</p>
+        <p class="lead">V2 hybrid payment: 448,067 CU for the final transaction in one local run. <a href="/docs#benchmark">Reproduce the V2 checks ↗</a></p>
+        <p>The earlier V1 measurements below use <code>solana-test-validator</code> 4.1.2. Each bar shows one transaction against the 1,400,000 compute unit limit. Costs vary with the signature.</p>
         <div class="metrics">
           <div id="bars"></div>
           <div class="aside" id="tokens">
@@ -253,11 +254,12 @@
         <div>
           <div class="label">03 / Formal verification</div>
           <h2>Checked in Lean 4.</h2>
-          <p class="lead">40 theorems cover the language model, payments, authorization and checks on extracted compiler output. No <code>sorry</code> or added axioms.</p>
+          <p class="lead">62 theorems cover the language model, payments, V2 authorization, recovery and checks on extracted compiler output. No <code>sorry</code> or added axioms.</p>
           <p>Run <code>sustc build vault.sust --verify</code> to validate a concrete Rust and IDL pair. The extractor, signature implementation, full compiler and sBPF binary are not formally proved.</p>
           <a href="/docs#verification">Verify a build <svg><use href="#arrow"/></svg></a>
         </div>
         <div class="reference proofs">
+          <details><summary>V2 lifecycle &amp; commit</summary><p>Follow authorization, session expiry, nonce progress, recovery and modeled transaction rollback.</p><a href="/proofs/V2Trace.lean">Trace proof ↗</a> · <a href="/proofs/Commit.lean">Commit proof ↗</a></details>
           <details id="certify"><summary>certify</summary><p>Connect checked layout, dispatch, typed accesses and modeled effects to one extracted IDL and generated Rust pair.</p><a href="/proofs/Artifact.lean" target="_blank" rel="noopener">View proof ↗</a></details>
           <details id="transact_commit"><summary>transact_commit</summary><p>A modeled commit requires authority and any required cosigner, a valid stored signature and the current nonce. The call consumes that nonce exactly once.</p><a href="/proofs/Effects.lean" target="_blank" rel="noopener">View proof ↗</a></details>
           <details open id="exec_sound"><summary>exec_sound</summary><p>In a well-typed environment a checked core statement preserves types or returns a defined error, never a stuck state.</p><a href="/proofs/Lang.lean" target="_blank" rel="noopener">View proof ↗</a></details>
@@ -353,8 +355,8 @@ bash scripts/lean-audit.sh</pre>
       <details id="limits">
         <summary>Developer preview · Scope &amp; limitations</summary>
         <p>Unaudited. No mainnet deployment by this project. The displayed measurements are local, not public network results. An upgrade authority can replace a deployed program.</p>
-        <p>Sust supports classic SPL Token and System operations, not Token-2022, arbitrary program calls, loops, helper functions or address literals. Vaults require SLH-DSA-SHA2-128s, optionally with an Ed25519 cosigner. ML-DSA is for offline file approvals. The Solana fee payer still uses Ed25519.</p>
-        <p>Messages do not bind a cluster. Identical deployments with matching vault, nonce and arguments could accept the same signature across clusters. Use distinct keys and program IDs. The model assumes a correct signature predicate and does not establish cryptographic security.</p>
+        <p>Sust supports System transfers, classic SPL Token and extension-free Token-2022 <code>TransferChecked</code>. No arbitrary CPI, loops or helper functions. <a href="#try" data-file="typed_vault.sust">Try typed accounts ↗</a></p>
+        <p>V1 messages do not bind a cluster. V2 pins a genesis hash at build time. Verify the target before deployment and never reuse a pinned binary on another cluster. The proof model assumes correct signature verification.</p>
       </details>
       <footer>
         <a class="logo" href="#top"><img src="/mark.svg" width="25" height="25" alt="">Sust</a>

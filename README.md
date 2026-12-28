@@ -70,6 +70,36 @@ In VS Code user settings set `sust.compilerPath` to a trusted absolute path.
 - [Key configurations](js/KEYS.md): SLH-DSA or hybrid SLH-DSA + Ed25519, offline migration plans and separate SLH-DSA + ML-DSA-65 file approvals.
 - [AI assistant](https://sustlanguage.com/docs#agents): `sust_design` in an MCP client, or `node tools/assistant/sust-ai.mjs --verify "Your goal"` with `SUST_AI_URL`, `SUST_AI_MODEL` and optional `SUST_AI_KEY`. The CLI sends the goal, example and compile feedback to your configured chat-completions provider, up to three calls. It does not execute or deploy drafts.
 
+## Cluster-pinned V2
+
+```sh
+target/release/sustc build examples/restricted.sust --strict --verify \
+  --genesis-hash "$GENESIS" --program-id "$PROGRAM" --out deploy-v2
+```
+
+Use the **full** trusted 32-byte Solana genesis hash in base58. Check it
+against the destination RPC and verify the deployed bytes. Programs cannot
+read their cluster genesis at runtime: never copy one pinned binary between
+clusters. Without `--genesis-hash`, builds remain V1. V2 rejects V1 tags,
+uses separate vault addresses, and does not automatically migrate any funds.
+
+- [V2 SDK and wire format](js/V2.md): a signed action includes version,
+  algorithm, genesis, program ID, vault, key version, nonce, expiry, purpose
+  and payload hash. The initial operator and independent recovery authority
+  each have one session slot. After expiry anyone can close a session;
+  only the original authority gets the rent.
+- [Account parameters](sustc/ACCOUNTS.md) and [typed example](examples/typed_vault.sust):
+  `signer`, `treasury_pda`, `token_account`, `token2022_account`. Supply
+  additional transaction signers as `accountSigners` in `sendCall` or `sendCallV2`.
+- [Effect reports](sustc/EFFECTS.md): declare a `MAX_SOL_PER_CALL` constant
+  in lamports and use `--strict` to require a conservative spending bound.
+- [Reproducible certificates and immutable deployment checks](tools/release/README.md).
+  Build equality and verification of an extracted Lean model do not imply
+  source-to-sBPF semantic equivalence.
+- [Benchmark evidence](js/public/security-v2.json): run `bash scripts/benchmark-v2.sh`
+  after installing the release prerequisites, the Solana CLI, test validator
+  and JS dependencies. The validator checks use temporary keys and local funds.
+
 ## The language
 
 A file holds one `vault`. In it:
@@ -102,7 +132,7 @@ Types: `u64`, `bool`, `address`.
 `;` after a statement is optional. Comments are `//`.
 
 Not in the language: loops, your own helper functions, calls to programs
-other than System and SPL Token, Token-2022, address literals. A call
+other than System, classic SPL Token and extension-free Token-2022, address literals. A call
 therefore always ends, and its cost is bounded by the length of the function.
 
 Token transfers are done by the SPL Token program, which the runtime calls
@@ -199,7 +229,7 @@ transactions: the SDK's `sendCall` fills each to the 1,232-byte limit, which
 makes a call 8 or 9 transactions, depending on how many accounts the function
 lists. One instruction per transaction, it is 10.
 
-The signed message is
+The V1 signed message is
 `SHA-256("SUST-V1/call" || program id || vault || nonce || SHA-256(selector || arguments))`,
 signed with the SLH-DSA context string `sust-v1`. Arguments are encoded as:
 `u64` 8 bytes little-endian, `bool` one byte, `address` 32 bytes.
@@ -446,7 +476,7 @@ check both.
 ## Limits
 
 - A small language: no loops, no helper functions, no calls to programs other
-  than System and SPL Token, no Token-2022. Enough for vaults with rules; not
+  than System, classic SPL Token and restricted Token-2022. Enough for vaults with rules; not
   a replacement for Rust.
 - `sustc` generates Rust; it is not a direct sBPF back end.
 - Not audited. Not deployed to mainnet. Proved only in part: the proofs are about a Lean
@@ -457,7 +487,7 @@ check both.
 - The fee payer is an ed25519 key, as for every Solana transaction. Breaking it
   lets an attacker pay fees and open or close that payer's sessions. It does
   not let them call a function.
-- The message does not name the cluster. A program at the same address on two
+- The V1 message does not name the cluster. A V1 program at the same address on two
   clusters would accept a signature on both, for the same vault, nonce,
   function and arguments.
 - A session holds rent for about 8 KB while it is open.

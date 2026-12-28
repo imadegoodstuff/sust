@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Re-emit Sust artifacts, extract a restricted Rust AST, and run Lean on the pair."""
 import argparse
+from dataclasses import dataclass
 from functools import lru_cache
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 PROOFS = ROOT / "proofs"
@@ -45,9 +47,56 @@ def slots(fields):
     return array(f"({nat(pos)}, .{ty(kind)})" for pos, kind in fields)
 
 
-def signature(selector, name, params):
+@dataclass(frozen=True)
+class Constraint:
+    kind: str
+    mint: Optional[str] = None
+    decimals: Optional[int] = None
+    owner: Optional[str] = None
+
+    def lean(self, arg, params):
+        def address(name):
+            ensure((ident(name), "address") in params, f"undeclared address {name!r}")
+            return f'"{name}"'
+
+        def optional(name):
+            return "none" if name is None else f"(some {address(name)})"
+
+        target = address(arg)
+        if self.kind in ("signer", "treasury_pda"):
+            ensure(self == Constraint(self.kind), "unexpected account metadata")
+            op = "signer" if self.kind == "signer" else "treasury"
+            return f"(.{op} {target})"
+        if self.kind == "token_account":
+            ensure(self.decimals is None and (self.owner is None or self.mint is not None),
+                   "invalid token metadata")
+            return f"(.token {target} {optional(self.mint)} {optional(self.owner)})"
+        ensure(self.kind == "token2022_account" and self.mint is not None and
+               nat(self.decimals) <= 255, "unsupported account constraint")
+        return f"(.token2022 {target} {address(self.mint)} {self.decimals} {optional(self.owner)})"
+
+
+def signature(selector, name, params, constraints):
+    ensure(len(dict(params)) == len(params), "duplicate parameter")
     args = array(f'("{ident(p)}", .{ty(t)})' for p, t in params)
-    return f'⟨{nat(selector)}, "{ident(name)}", {args}⟩'
+    checks = array(c.lean(arg, params) for arg, c in constraints.items())
+    return f'⟨{nat(selector)}, "{ident(name)}", {args}, {checks}⟩'
+
+
+def idl_signature(f):
+    ensure(set(f) == {"selector", "name", "params"}, "unsupported IDL function shape")
+    params, constraints = [], {}
+    for arg in f["params"]:
+        name = arg["name"]
+        params.append((name, arg["type"]))
+        if set(arg) == {"name", "type"}:
+            continue
+        ensure("constraint" in arg and
+               set(arg) <= {"name", "type", "constraint", "mint", "owner", "decimals"} and
+               all(v is not None for v in arg.values()), "unsupported IDL argument shape")
+        constraints[name] = Constraint(arg["constraint"], arg.get("mint"),
+                                       arg.get("decimals"), arg.get("owner"))
+    return signature(f["selector"], f["name"], params, constraints)
 
 
 class Rust:
@@ -61,6 +110,7 @@ class Rust:
         self.pos = 0
         self.requires = []
         self.uses_tokens = False
+        self.uses_2022 = False
 
     def peek(self):
         ensure(self.pos < len(self.tokens), "unexpected end of Rust")
@@ -80,6 +130,43 @@ class Rust:
         word = self.take()
         ensure(word.startswith(prefix), f"expected {prefix} identifier")
         return ident(word[len(prefix):])
+
+    def optional_address(self):
+        if self.peek() == "None":
+            self.take()
+            return None
+        self.want("Some(&")
+        arg = self.name("p_")
+        self.want(")")
+        return arg
+
+    def preconditions(self):
+        checks = {}
+        while self.peek() == "cx":
+            self.want("cx.")
+            kind = self.name("require_")
+            self.want("(&")
+            arg = self.name("p_")
+            ensure(arg not in checks, "duplicate account check")
+            if kind == "token_account":
+                self.uses_tokens = True
+                self.want(",")
+                mint = self.optional_address()
+                self.want(",")
+                checks[arg] = Constraint(kind, mint, owner=self.optional_address())
+            elif kind == "token2022_account":
+                self.uses_tokens = self.uses_2022 = True
+                self.want(", &")
+                mint = self.name("p_")
+                self.want(",")
+                decimals = nat(int(self.take()))
+                self.want(",")
+                checks[arg] = Constraint(kind, mint, decimals, self.optional_address())
+            else:
+                ensure(kind in ("signer", "treasury_pda"), "unknown account check")
+                checks[arg] = Constraint(kind)
+            self.want(")?;")
+        return checks
 
     def parse(self):
         self.want("""#![allow(unused_variables, unused_parens, clippy::all)]
@@ -101,17 +188,19 @@ class Rust:
                 params.append((p, ty(self.take())))
                 self.want("()?;")
             self.want("args.finish()?;")
+            checks = self.preconditions()
             name = self.name("f_")
             self.want("(cx")
             for p, _ in params:
                 self.want(f", p_{p}")
             self.want(") }")
-            dispatch.append((selector, name, params))
+            dispatch.append((selector, name, params, checks))
         self.want("_ => Err(sust_runtime::SustError::BadInstruction.into()), } }")
         arms = []
-        for selector, name, params in dispatch:
+        for selector, name, params, checks in dispatch:
             self.want(f"fn f_{name}(cx: &mut Call")
             self.fn = name
+            self.constraints = {"p_" + arg: c for arg, c in checks.items()}
             self.accesses = []
             self.names = {}
             for p, kind in params:
@@ -120,7 +209,7 @@ class Rust:
             self.want(") -> ProgramResult {")
             body = self.block()
             self.want("Ok(()) }")
-            sig = signature(selector, name, params)
+            sig = signature(selector, name, params, checks)
             arms.append(f"⟨{sig}, {slots(self.accesses)}, {body}⟩")
         ensure(self.pos == len(self.tokens), "trailing Rust tokens")
         return f"⟨{size}, {array(arms)}⟩"
@@ -186,14 +275,28 @@ class Rust:
         if self.peek() == "from":
             self.uses_tokens = True
             self.want("from =")
+            src_check = self.constraints.get(self.peek())
             source = self.expr()
             self.want("; let")
         self.want("to =")
+        dst_check = self.constraints.get(self.peek())
         dest = self.expr()
         self.want("; let amount =")
         amount = self.expr()
         if source is not None:
-            self.want("; cx.transfer_token(&from, &to, amount)?; }")
+            if src_check is None and dst_check is None:
+                self.want("; cx.transfer_token(&from, &to, amount)?; }")
+            else:
+                ensure(src_check and dst_check and src_check.kind == dst_check.kind and
+                       src_check.kind in ("token_account", "token2022_account") and
+                       src_check.decimals == dst_check.decimals and
+                       (not src_check.mint or not dst_check.mint or src_check.mint == dst_check.mint),
+                       "incompatible transfer account checks")
+                if src_check.kind == "token_account":
+                    self.want("; cx.transfer_typed_token(&from, &to, amount)?; }")
+                else:
+                    self.want(f"; cx.transfer_token2022(&from, &to, &p_{src_check.mint}, "
+                              f"{src_check.decimals}, amount)?; }}")
             return f"(.transferToken {source} {dest} {amount})"
         self.want("; cx.transfer(&to, amount)?; }")
         return f"(.transfer {dest} {amount})"
@@ -215,9 +318,13 @@ class Rust:
             if method == "now":
                 self.want("()?")
                 return ".now"
-            if method == "token_balance":
+            if method in ("token_balance", "token2022_balance"):
                 self.uses_tokens = True
                 self.want("(&(")
+                check = self.constraints.get(self.peek())
+                ensure((check is None or check.kind in ("token_account", "token2022_account")) and
+                       (method == "token2022_balance") == bool(check and check.kind == "token2022_account"),
+                       "incompatible balance account check")
                 account = self.expr()
                 self.want("))?")
                 return f"(.tokenBalance {account})"
@@ -262,20 +369,29 @@ class Rust:
         return f"(.bin .{op} {left} {right})"
 
 
-def extract(idl, rust, index, accept=True):
+def extract(idl, rust, index, accept=True, pay=False):
     data = json.loads(idl)
+    ensure(set(data) - {"token2022"} == {"name", "crate", "stateLen", "tokens", "state",
+                                        "functions", "requires"} and
+           all(set(f) == {"name", "type", "offset"} for f in data["state"]) and
+           all(set(g) == {"code", "function", "line", "col"} for g in data["requires"]),
+           "unsupported IDL shape")
     fields = slots((f["offset"], f["type"]) for f in data["state"])
-    funcs = array(signature(f["selector"], f["name"],
-                            [(p["name"], p["type"]) for p in f["params"]])
-                  for f in data["functions"])
+    funcs = array(idl_signature(f) for f in data["functions"])
     parser = Rust(rust.decode())
     emission = parser.parse()
     # Constant branches and true guards may be elided after IDL generation.
-    ensure(not parser.uses_tokens or data["tokens"] is True, "token flag mismatch")
+    ensure(type(data["tokens"]) is bool and (not parser.uses_tokens or data["tokens"]),
+           "token flag mismatch")
+    ensure(parser.uses_2022 is data.get("token2022", False), "token2022 flag mismatch")
     guards = iter((r["function"], r["code"]) for r in data["requires"])
     ensure(all(g in guards for g in parser.requires), "require codes mismatch")
-    result = ("theorem checked : Certified idl output := certify (by rfl)" if accept else
+    result = ("theorem checked : Certified idl output := certify (by rfl)\n"
+              "theorem commits : CommitSafe idl output := commit_safe checked" if accept else
               "example : accepts idl output = false := by rfl")
+    if pay:
+        result += ("\ntheorem payment : PaySpec output := "
+                   "pay_spec (output.arms[0]) (by rfl) (by rfl) (by rfl)")
     return f"""
 namespace Pair{index}
 def idl : Interface := ⟨{nat(data['stateLen'])}, {fields}, {funcs}⟩
@@ -328,7 +444,8 @@ def main():
             idl = confirm(args.idl.read_bytes(), idl, "IDL")
         if args.rust:
             rust = confirm(args.rust.read_bytes(), rust, "Rust")
-        instances.append(extract(idl, rust, i))
+        instances.append(extract(idl, rust, i, pay=Path(source).resolve() == ROOT / "examples/vault.sust"))
+    parser_controls = 0
     if args.self_test:
         idl, rust = emit(str(ROOT / "examples/allowance.sust"))
         # Bypass the byte gate here: prove the independent checker computes false.
@@ -342,6 +459,29 @@ def main():
         broken = json.loads(idl)
         broken["state"][1]["offset"] = 0
         instances.append(extract(json.dumps(broken), rust, "BadLayout", False))
+        idl, rust = emit(str(ROOT / "examples/typed_vault.sust"))
+        for i, (before, after) in enumerate([
+                (b"cx.require_signer(&p_approver)?;", b""),
+                (b"Some(&p_treasury)", b"None"),
+                (b"cx.require_signer(&p_approver)?;", b"cx.require_treasury_pda(&p_approver)?;")]):
+            changed = rust.replace(before, after, 1)
+            ensure(changed != rust, "missing account mutation site")
+            instances.append(extract(idl, changed, f"BadCheck{i}", False))
+        broken = json.loads(idl)
+        decimal_arg = next(arg for f in broken["functions"] for arg in f["params"]
+                           if "decimals" in arg)
+        decimal_arg["decimals"] ^= 1
+        instances.append(extract(json.dumps(broken), rust, "BadDecimals", False))
+        for before, after in [(b"require_signer", b"require_unknown"),
+                              (b"transfer_token2022", b"transfer_token")]:
+            changed = rust.replace(before, after, 1)
+            ensure(changed != rust, "missing parser mutation site")
+            try:
+                extract(idl, changed, "Unknown")
+            except ValueError:
+                parser_controls += 1
+                continue
+            raise ValueError("unsupported Rust shape accepted")
     program = "".join(instances)
     subprocess.run(["lake", "build"], cwd=PROOFS, check=True)
     subprocess.run(["lake", "env", "lean", "--stdin"], cwd=PROOFS, check=True, input=program.encode())
@@ -349,12 +489,13 @@ def main():
         with args.certificate.open("x", encoding="utf-8") as out:
             out.write(program)
     print(f"ARTIFACT-OK: {len(args.source)} IDL/Rust pair(s), "
-          f"{len(instances) - len(args.source) - 1} Lean rejection controls")
+          f"{len(instances) - len(args.source) - 1} Lean rejection controls, "
+          f"{parser_controls} parser rejection controls")
 
 
 if __name__ == "__main__":
     os.environ["PATH"] = str(Path.home() / ".elan/bin") + os.pathsep + os.environ["PATH"]
     try:
         main()
-    except (OSError, ValueError, KeyError, RecursionError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, subprocess.CalledProcessError) as exc:
         sys.exit(f"ARTIFACT-FAILED: {exc}")

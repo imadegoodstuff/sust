@@ -1,0 +1,58 @@
+{
+  "schema": "sust-security-benchmark/1",
+  "measuredAt": "2026-12-28T02:30:51Z",
+  "reproduce": "bash scripts/benchmark-v2.sh",
+  "scope": "Local functional checks. Temporary keys and a fresh ledger change program IDs, genesis, sBPF hashes and transaction costs.",
+  "runtime": {
+    "fixture": "restricted.sust",
+    "validator": "4.1.2",
+    "genesisHash": "6JX5yikZUGkNeRvLDLLBYmLWkzmQKRLj2DHtLWzdHCLA",
+    "programId": "ze6JCfAFEvHDGmS4nJtCXEm9VM6C6jbicVaUNb12ekm",
+    "sha256": "64c4bd4f8350eea8ada8a38fee0e9ea3227a2243e4f892a84b435c8fd3dff57e",
+    "checks": [
+      "deployed bytes", "V1 refusal", "concurrency limit", "expiry", "rent recipient",
+      "hybrid payment", "stale nonce", "early finalize refusal", "cancel", "rotation",
+      "old authority refusal", "delayed recovery", "single finalize"
+    ],
+    "payFinalTransactionCu": 448067,
+    "nonce": 7,
+    "keyVersion": 2
+  },
+  "typedCpi": {
+    "fixture": "typed_vault.sust",
+    "protocol": 1,
+    "instruction": "Token-2022 TransferChecked",
+    "extensions": [],
+    "decimals": 6,
+    "before": ["2000000", "0"],
+    "after": ["1250000", "750000"]
+  },
+  "checks": {
+    "compilerTestsPassed": 33,
+    "runtimeUnitTestsPassed": 3,
+    "sdkAndRuntimeMatchingWireVectors": 1,
+    "nodeTestsPassed": 18,
+    "releaseUnitTestsPassed": 11,
+    "randomizedSplit": { "seed": 777, "cases": 100, "property": "split shares and conservation in the local mock runtime" },
+    "leanTheorems": 62,
+    "extractedIdlRustPairs": 10,
+    "leanRejectedMutations": 10,
+    "parserRejectedMutations": 2
+  },
+  "reproducibleBuild": {
+    "fixture": "examples/restricted.sust",
+    "syntheticGenesis": "11111111111111111111111111111112",
+    "architecture": "sBPF v3",
+    "cleanBuilds": 2,
+    "programSha256": "f916365df70de178e4a8a259671b842bce65fb11c80408f24bd8eb632d3b047b",
+    "note": "Offline fixed-input build, distinct from the disposable validator binary."
+  },
+  "historicalDifferential": {
+    "source": "/results.json",
+    "protocol": 1,
+    "languageCases": 150,
+    "differences": 0,
+    "rerunAsV2": false
+  },
+  "limits": "Lean checks a model and extracted artifacts. Neither machine-code semantics nor signature implementations are formally proved."
+}

@@ -35,10 +35,19 @@ theorem packed_safe {limit off : Nat} {fields : List Slot}
     · exact ⟨Nat.le_refl _, last⟩
     · exact ⟨Nat.le_trans (Nat.le_add_right ..) (bounds f hf).1, (bounds f hf).2⟩
 
+/-- Ordered account checks between argument decoding and the function call. -/
+inductive AccountCheck where
+  | signer (arg : String)
+  | treasury (arg : String)
+  | token (arg : String) (mint owner : Option String)
+  | token2022 (arg mint : String) (decimals : Nat) (owner : Option String)
+  deriving DecidableEq
+
 structure Signature where
   selector : Nat
   name : String
   params : List Param
+  checks : List AccountCheck
   deriving DecidableEq
 
 structure Interface where

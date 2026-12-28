@@ -6,7 +6,7 @@
 //!   sustc emit  <file.sust>              print the generated Rust
 //!   sustc idl   <file.sust>              print the interface (JSON)
 //!   sustc solana-idl <file.sust> [--program-id ADDRESS]
-//!   sustc build <file.sust> [--out DIR] [--verify]  optionally gate codegen with Lean
+//!   sustc build <file.sust> [--out DIR] [--verify] [--genesis-hash BASE58]
 //!   sustc fmt   <file.sust> [--write | --check]
 //!                                        print the program in the standard layout,
 //!                                        rewrite the file, or fail if it would change
@@ -31,7 +31,7 @@ pub fn compile(src: &str) -> Result<check::Program, lex::Error> {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: sustc check|audit|emit|idl|solana-idl|compile <file.sust> [--strict]\n       sustc build <file.sust> [--out DIR] [--runtime DIR] [--strict] [--verify]\n       solana-idl, compile and build accept --program-id ADDRESS\n       check, audit, compile and build accept repeated --target NETWORK:PROGRAM_ID\n       sustc tokens <file.sust>\n       sustc fmt <file.sust> [--write | --check]"
+        "usage: sustc check|audit|emit|idl|solana-idl|compile <file.sust> [--strict]\n       sustc build <file.sust> [--out DIR] [--runtime DIR] [--strict] [--verify] [--genesis-hash BASE58]\n       solana-idl, compile and build accept --program-id ADDRESS\n       check, audit, compile and build accept repeated --target NETWORK:PROGRAM_ID\n       sustc tokens <file.sust>\n       sustc fmt <file.sust> [--write | --check]"
     );
     ExitCode::from(2)
 }
@@ -39,20 +39,24 @@ fn usage() -> ExitCode {
 // Count decoded bytes, including each leading base58 zero. Never silently
 // substitute the System program for an IDL whose deployment is unknown.
 fn program_address(address: &str) -> bool {
+    decode_address(address).is_some()
+}
+
+fn decode_address(address: &str) -> Option<[u8; 32]> {
     const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-    if !(32..=44).contains(&address.len()) { return false; }
+    if !(32..=44).contains(&address.len()) { return None; }
     let mut bytes = [0u8; 32];
     for c in address.bytes() {
-        let Some(digit) = ALPHABET.iter().position(|b| *b == c) else { return false };
+        let digit = ALPHABET.iter().position(|b| *b == c)?;
         let mut carry = digit as u16;
         for b in bytes.iter_mut().rev() {
             carry += u16::from(*b) * 58;
             *b = carry as u8;
             carry >>= 8;
         }
-        if carry != 0 { return false; }
+        if carry != 0 { return None; }
     }
-    address.bytes().take_while(|&b| b == b'1').count() == bytes.iter().take_while(|&&b| b == 0).count()
+    (address.bytes().take_while(|&b| b == b'1').count() == bytes.iter().take_while(|&&b| b == 0).count()).then_some(bytes)
 }
 
 fn main() -> ExitCode {
@@ -75,6 +79,7 @@ fn run() -> ExitCode {
 
     let mut out_dir = PathBuf::from("deploy");
     let mut address = "";
+    let mut genesis = None;
     let mut verify = false;
     let mut targets = Vec::new();
     let mut check_runtime = cmd == "build";
@@ -90,6 +95,13 @@ fn run() -> ExitCode {
             "--check" => check_only = true,
             "--strict" if !matches!(cmd.as_str(), "tokens" | "fmt") => strict = true,
             "--verify" if cmd == "build" => verify = true,
+            "--genesis-hash" if cmd == "build" && genesis.is_none() => {
+                let Some(hash) = rest.next().filter(|s| decode_address(s).is_some_and(|b| b != [0; 32])) else {
+                    eprintln!("expected a nonzero, 32-byte cluster genesis hash in base58");
+                    return ExitCode::from(2);
+                };
+                genesis = Some(hash.as_str());
+            }
             "--target" if matches!(cmd.as_str(), "check" | "audit" | "compile" | "build") => {
                 let Some((network, id)) = rest.next().and_then(|s| s.split_once(':')) else { return usage() };
                 if network.is_empty() || !network.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') || !program_address(id) {
@@ -181,7 +193,7 @@ fn run() -> ExitCode {
     } else if strict || matches!(cmd.as_str(), "check" | "build") {
         analysis.print(file);
     }
-    if (strict && analysis.has_warnings()) || (verify && mismatch) {
+    if (strict && analysis.has_warnings()) || ((verify || genesis.is_some()) && mismatch) {
         return ExitCode::FAILURE;
     }
 
@@ -226,7 +238,7 @@ fn run() -> ExitCode {
             ExitCode::SUCCESS
         }
         "build" => match build(&program, file, &analysis, BuildOptions {
-            out_dir: &out_dir, runtime: &runtime, verify, address,
+            out_dir: &out_dir, runtime: &runtime, verify, address, genesis,
         }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -243,6 +255,7 @@ struct BuildOptions<'a> {
     runtime: &'a Path,
     verify: bool,
     address: &'a str,
+    genesis: Option<&'a str>,
 }
 
 fn runtime_matches(runtime: &Path) -> bool {
@@ -250,6 +263,8 @@ fn runtime_matches(runtime: &Path) -> bool {
     // The stock Execute checks the session, nonce and call before dispatch.
     for (rel, expected) in [
         ("src/lib.rs", include_str!("../../runtime/src/lib.rs")),
+        ("src/v2.rs", include_str!("../../runtime/src/v2.rs")),
+        ("src/accounts.rs", include_str!("../../runtime/src/accounts.rs")),
         ("Cargo.toml", include_str!("../../runtime/Cargo.toml")),
         ("../crates/sust-slh/src/lib.rs", include_str!("../../crates/sust-slh/src/lib.rs")),
         ("../crates/sust-slh/Cargo.toml", include_str!("../../crates/sust-slh/Cargo.toml")),
@@ -262,7 +277,10 @@ fn runtime_matches(runtime: &Path) -> bool {
 }
 
 fn build(program: &check::Program, file: &str, analysis: &policy::Report, options: BuildOptions) -> Result<(), String> {
-    let BuildOptions { out_dir, runtime, verify, address } = options;
+    let BuildOptions { out_dir, runtime, verify, address, genesis } = options;
+    if genesis.is_some() && program.state_len > 9916 {
+        return Err("V2 vault state exceeds 9916 bytes".into());
+    }
     let name = gen::crate_name(&program.name);
     let io = |what: &str, e: std::io::Error| format!("{what}: {e}");
 
@@ -275,12 +293,25 @@ fn build(program: &check::Program, file: &str, analysis: &policy::Report, option
     let krate = out_dir.join("gen").join(&name);
     std::fs::create_dir_all(krate.join("src")).map_err(|e| io("creating the generated crate", e))?;
     let manifest = krate.join("Cargo.toml");
-    std::fs::write(&manifest, gen::cargo_toml(program, &runtime.to_string_lossy()))
+    let mut cargo = gen::cargo_toml(program, &runtime.to_string_lossy());
+    let pin = krate.join("src/genesis.rs");
+    let domain = if let Some(hash) = genesis {
+        let bytes = decode_address(hash).ok_or("invalid genesis hash")?;
+        std::fs::write(&pin, format!("{bytes:?}\n")).map_err(|e| io("writing genesis pin", e))?;
+        cargo.push_str("\n[features]\ndefault = [\"sust-v2\"]\nsust-v2 = []\n");
+        format!(r#"{{"version":2,"genesisHash":"{hash}","programId":"{address}","context":"sust-v2","domain":"SUST-V2/call"}}"#)
+    } else {
+        if pin.exists() { return Err("refusing to overwrite a V2 directory with V1; use a separate --out".into()); }
+        format!(r#"{{"version":1,"programId":"{address}","context":"sust-v1","domain":"SUST-V1/call"}}"#)
+    };
+    std::fs::write(out_dir.join(format!("{name}.domain.json")), domain).map_err(|e| io("writing domain", e))?;
+    std::fs::write(&manifest, cargo)
         .map_err(|e| io("writing Cargo.toml", e))?;
     std::fs::write(krate.join("src").join("lib.rs"), gen::rust(program, file)).map_err(|e| io("writing lib.rs", e))?;
     std::fs::write(out_dir.join(format!("{name}.json")), gen::idl(program)).map_err(|e| io("writing the IDL", e))?;
     std::fs::write(out_dir.join(format!("{name}.audit.json")), analysis.json()).map_err(|e| io("writing the policy report", e))?;
-    std::fs::write(out_dir.join(format!("{name}.solana.json")), gen::solana_idl(program, address))
+    let solana = if genesis.is_some() { gen::solana_idl_v2 } else { gen::solana_idl };
+    std::fs::write(out_dir.join(format!("{name}.solana.json")), solana(program, address))
         .map_err(|e| io("writing the Solana IDL", e))?;
 
     if verify {

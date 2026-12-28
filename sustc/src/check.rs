@@ -4,7 +4,7 @@
 //! prints without making any decision of its own.
 
 use crate::lex::{Error, Pos};
-use crate::parse::{BinOp, Expr, ExprKind, Stmt, Type, Vault, KEYWORDS};
+use crate::parse::{BinOp, Constraint, Expr, ExprKind, Func, Stmt, Type, Vault, KEYWORDS};
 use std::collections::HashMap;
 
 pub struct Program {
@@ -13,7 +13,7 @@ pub struct Program {
     pub state: Vec<StateField>,
     pub funcs: Vec<Function>,
     pub requires: Vec<RequireInfo>,
-    /// The program uses `transfer_token` or `token_balance`.
+    /// The program uses a token constraint, `transfer_token` or `token_balance`.
     pub tokens: bool,
 }
 
@@ -27,6 +27,7 @@ pub struct Function {
     pub name: String,
     pub selector: u8,
     pub params: Vec<(String, Type)>,
+    pub constraints: HashMap<String, Constraint>,
     pub body: Vec<Op>,
 }
 
@@ -77,13 +78,18 @@ struct Checker {
     /// Constants, then the current function's parameters and visible locals.
     names: HashMap<String, Binding>,
     state: HashMap<String, (usize, Type)>,
+    /// Includes immutable local aliases while in their defining scope.
+    constraints: HashMap<String, Constraint>,
     /// True while a constant's value is being checked.
     in_const: bool,
     tokens: bool,
 }
 
 pub fn check(vault: &Vault) -> Result<Program, Error> {
-    let mut c = Checker { names: HashMap::new(), state: HashMap::new(), in_const: false, tokens: false };
+    let mut c = Checker {
+        names: HashMap::new(), state: HashMap::new(), constraints: HashMap::new(),
+        in_const: false, tokens: false,
+    };
 
     // State layout: fields in source order, no padding.
     let mut state = Vec::new();
@@ -145,15 +151,70 @@ pub fn check(vault: &Vault) -> Result<Program, Error> {
         for p in &f.params {
             c.declare(&p.name, Binding::Param(p.ty), p.pos)?;
             params.push((p.name.clone(), p.ty));
+            if let Some(constraint) = &p.constraint {
+                c.constraints.insert(p.name.clone(), constraint.clone());
+            }
         }
+        c.check_constraints(f)?;
         let body = c.block(&f.body, &f.name, &mut requires)?;
-        funcs.push(Function { name: f.name.clone(), selector: i as u8, params, body });
+        let constraints = std::mem::take(&mut c.constraints);
+        funcs.push(Function { name: f.name.clone(), selector: i as u8, params, constraints, body });
     }
 
     Ok(Program { name: vault.name.clone(), state_len: offset, state, funcs, requires, tokens: c.tokens })
 }
 
 impl Checker {
+    fn check_constraints(&mut self, f: &Func) -> Result<(), Error> {
+        let mut mints = HashMap::new();
+        for p in &f.params {
+            let Some(c) = &p.constraint else { continue };
+            let decimals = match c {
+                Constraint::Token { .. } => None,
+                Constraint::Token2022 { decimals, .. } => Some(*decimals),
+                _ => continue,
+            };
+            self.tokens = true;
+            if let Some(mint) = c.mint() {
+                if !matches!(self.names.get(mint), Some(Binding::Param(Type::Address)))
+                    || self.constraints.contains_key(mint)
+                {
+                    return Err(Error::new(p.pos, format!("mint '{mint}' must name a plain address parameter")));
+                }
+                if mints.insert(mint, decimals).is_some_and(|prev| prev != decimals) {
+                    return Err(Error::new(p.pos, format!("mint '{mint}' has inconsistent token programs or decimals")));
+                }
+            }
+            if let Some(owner) = c.owner() {
+                if !matches!(self.names.get(owner), Some(Binding::Param(Type::Address)))
+                    || !matches!(self.constraints.get(owner), None | Some(Constraint::Signer | Constraint::TreasuryPda))
+                {
+                    return Err(Error::new(p.pos, format!("owner '{owner}' must name an address, signer or treasury_pda parameter")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn constraint(&self, value: &Val) -> Option<&Constraint> {
+        match value {
+            Val::Param(n) | Val::Local(n) => self.constraints.get(n),
+            _ => None,
+        }
+    }
+
+    fn check_pair(&self, from: &Val, to: &Val, pos: Pos) -> Result<(), Error> {
+        use Constraint::*;
+        match (self.constraint(from), self.constraint(to)) {
+            (None, None) => Ok(()), // V1, always classic SPL
+            (Some(Token { mint: a, .. }), Some(Token { mint: b, .. }))
+                if a.is_none() || b.is_none() || a == b => Ok(()),
+            (Some(Token2022 { mint: a, decimals: x, .. }), Some(Token2022 { mint: b, decimals: y, .. }))
+                if a == b && x == y => Ok(()),
+            _ => Err(Error::new(pos, "transfer_token requires two plain addresses or matching token accounts with the same program, mint and decimals")),
+        }
+    }
+
     fn declare(&mut self, name: &str, binding: Binding, pos: Pos) -> Result<(), Error> {
         debug_assert!(!KEYWORDS.contains(&name));
         if let Some(old) = self.names.get(name) {
@@ -188,6 +249,9 @@ impl Checker {
                         }
                     }
                     self.declare(name, Binding::Local(found), *pos)?;
+                    if let Some(c) = self.constraint(&val).cloned() {
+                        self.constraints.insert(name.clone(), c);
+                    }
                     declared.push(name.clone());
                     Op::Let { name: name.clone(), ty: found, value: val }
                 }
@@ -216,15 +280,19 @@ impl Checker {
                     let els = self.block(els, func, requires)?;
                     Op::If { cond: val, then, els }
                 }
-                Stmt::Transfer { to, amount, .. } => {
+                Stmt::Transfer { to, amount, pos } => {
                     let to = self.expect(to, Type::Address, "the first argument of transfer")?;
+                    if !matches!(self.constraint(&to), None | Some(Constraint::Signer)) {
+                        return Err(Error::new(*pos, "transfer requires an address or signer recipient"));
+                    }
                     let amount = self.expect(amount, Type::U64, "the second argument of transfer")?;
                     Op::Transfer { to, amount }
                 }
-                Stmt::TransferToken { from, to, amount, .. } => {
+                Stmt::TransferToken { from, to, amount, pos } => {
                     let from = self.expect(from, Type::Address, "the first argument of transfer_token")?;
                     let to = self.expect(to, Type::Address, "the second argument of transfer_token")?;
                     let amount = self.expect(amount, Type::U64, "the third argument of transfer_token")?;
+                    self.check_pair(&from, &to, *pos)?;
                     self.tokens = true;
                     Op::TransferToken { from, to, amount }
                 }
@@ -232,6 +300,7 @@ impl Checker {
         }
         for name in declared {
             self.names.remove(&name);
+            self.constraints.remove(&name);
         }
         Ok(out)
     }
@@ -290,6 +359,9 @@ impl Checker {
                     return Err(not_const("token_balance()"));
                 }
                 let account = self.expect(account, Type::Address, "the argument of token_balance")?;
+                if matches!(self.constraint(&account), Some(Constraint::Signer | Constraint::TreasuryPda)) {
+                    return Err(Error::new(e.pos, "token_balance requires an address or token account"));
+                }
                 self.tokens = true;
                 (Val::TokenBalance(Box::new(account)), Type::U64)
             }

@@ -2,7 +2,7 @@
 *
 !sustc
 !runtime/Cargo.toml
-!runtime/src/lib.rs
+!runtime/src/*.rs
 !crates/sust-slh/Cargo.toml
 !crates/sust-slh/src/lib.rs
 !examples

@@ -11,6 +11,11 @@
 - Restricted recipient and cap: https://sustlanguage.com/examples/restricted.sust
 - Compiler diagnostics: https://sustlanguage.com/docs#analysis
 - Verify local builds: https://sustlanguage.com/docs#verification
+- V2, lifecycle and recovery: https://sustlanguage.com/docs#v2
+- Public benchmark: https://sustlanguage.com/security-v2.json
+- Typed accounts: https://sustlanguage.com/examples/typed_vault.sust
+- Hosted transaction builders are V1. For V2 use local sustc build --genesis-hash with an independently trusted full genesis hash, and js/v2.js. Do not substitute a V1 message, account, or IDL.
+- Inspect report.functions[].effects for state access, account constraints and transfer bounds. MAX_SOL_PER_CALL is an optional u64 constant in lamports. Enforce it with --strict. Token-2022 requires explicit mint, decimals and no extensions.
 - More examples: allowance.sust, split.sust and token_vault.sust under /examples/.
 
 ## Workflow

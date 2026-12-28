@@ -1,0 +1,33 @@
+// Choose one mint and recipient on first use. The approver must co-sign Execute.
+vault TypedVault {
+    state {
+        configured: bool,
+        approver: address,
+        mint: address,
+        recipient: address,
+    }
+
+    guarded fn configure(approver: signer, mint: address, recipient: address) {
+        require !self.configured
+        self.approver = approver
+        self.mint = mint
+        self.recipient = recipient
+        self.configured = true
+    }
+
+    guarded fn pay(approver: signer, treasury: treasury_pda, mint: address, src: token_account(mint, treasury), dst: token_account(mint), amount: u64) {
+        require self.configured && approver == self.approver
+        require mint == self.mint && dst == self.recipient
+        require amount > 0 && amount <= 1_000_000
+        require token_balance(src) >= amount
+        transfer_token(src, dst, amount)
+    }
+
+    guarded fn pay2022(approver: signer, treasury: treasury_pda, mint: address, src: token2022_account(mint, 6, treasury), dst: token2022_account(mint, 6), amount: u64) {
+        require self.configured && approver == self.approver
+        require mint == self.mint && dst == self.recipient
+        require amount > 0 && amount <= 1_000_000
+        require token_balance(src) >= amount
+        transfer_token(src, dst, amount)
+    }
+}

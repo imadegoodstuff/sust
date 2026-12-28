@@ -2,13 +2,13 @@
 //! and its interface description (IDL) as JSON.
 
 use crate::check::{Function, Op, Program, Val};
-use crate::parse::{BinOp, Type};
+use crate::parse::{BinOp, Constraint, Type};
 use std::collections::HashMap;
 use std::fmt::Write;
 
 #[path = "solana.rs"]
 mod solana;
-pub use solana::solana_idl;
+pub use solana::{solana_idl, solana_idl_v2};
 
 fn rust_type(t: Type) -> &'static str {
     match t {
@@ -84,6 +84,13 @@ pub fn rust(program: &Program, source_name: &str) -> String {
             let _ = writeln!(o, "            let p_{name} = args.{}()?;", ty.name());
         }
         o.push_str("            args.finish()?;\n");
+        // Validate even unused parameters and do it before *any* body effects.
+        // All parameters are now available, including forward mint references.
+        for (name, _) in &f.params {
+            if let Some(c) = f.constraints.get(name) {
+                let _ = writeln!(o, "            {}?;", precondition(name, c));
+            }
+        }
         let list: Vec<String> = f.params.iter().map(|(n, _)| format!("p_{n}")).collect();
         let _ = writeln!(o, "            f_{}(cx{})", f.name, list.iter().map(|p| format!(", {p}")).collect::<String>());
         o.push_str("        }\n");
@@ -97,10 +104,20 @@ pub fn rust(program: &Program, source_name: &str) -> String {
     o
 }
 
+fn precondition(name: &str, c: &Constraint) -> String {
+    let arg = |n: Option<&str>| n.map_or_else(|| "None".to_string(), |n| format!("Some(&p_{n})"));
+    let extra = match c {
+        Constraint::Signer | Constraint::TreasuryPda => String::new(),
+        Constraint::Token { .. } => format!(", {}, {}", arg(c.mint()), arg(c.owner())),
+        Constraint::Token2022 { mint, decimals, .. } => format!(", &p_{mint}, {decimals}, {}", arg(c.owner())),
+    };
+    format!("cx.require_{}(&p_{name}{extra})", c.name())
+}
+
 fn function(o: &mut String, f: &Function) {
     let params: String = f.params.iter().map(|(n, t)| format!(", p_{n}: {}", rust_type(*t))).collect();
     let _ = writeln!(o, "fn f_{}(cx: &mut Call{params}) -> ProgramResult {{", f.name);
-    block(o, &f.body, 1, &mut HashMap::new());
+    block(o, &f.body, 1, &mut HashMap::new(), f);
     o.push_str("    Ok(())\n}\n");
 }
 
@@ -108,7 +125,16 @@ fn function(o: &mut String, f: &Function) {
 // local initialized from a read is a snapshot, not a recipe to repeat the read.
 type Copies<'a> = HashMap<&'a str, Val>;
 
-fn block<'a>(o: &mut String, ops: &'a [Op], depth: usize, copies: &mut Copies<'a>) {
+// fold has propagated every immutable alias of a parameter by this point.
+fn constraint<'a>(value: &Val, f: &'a Function) -> Option<&'a Constraint> {
+    match value {
+        Val::Param(name) => f.constraints.get(name),
+        _ => None,
+    }
+}
+
+fn block<'a>(o: &mut String, ops: &'a [Op], depth: usize, copies: &mut Copies<'a>, f: &Function) {
+    let val = |v: &Val| render(v, f);
     let pad = "    ".repeat(depth);
     let mut declared = Vec::new();
     for op in ops {
@@ -138,16 +164,16 @@ fn block<'a>(o: &mut String, ops: &'a [Op], depth: usize, copies: &mut Copies<'a
             Op::If { cond, then, els } => {
                 let cond = fold(cond, copies);
                 if let Val::Bool(b) = cond {
-                    block(o, if b { then } else { els }, depth, copies);
+                    block(o, if b { then } else { els }, depth, copies, f);
                     continue;
                 }
                 let _ = writeln!(o, "{pad}if {} {{", val(&cond));
-                block(o, then, depth + 1, copies);
+                block(o, then, depth + 1, copies, f);
                 if els.is_empty() {
                     let _ = writeln!(o, "{pad}}}");
                 } else {
                     let _ = writeln!(o, "{pad}}} else {{");
-                    block(o, els, depth + 1, copies);
+                    block(o, els, depth + 1, copies, f);
                     let _ = writeln!(o, "{pad}}}");
                 }
             }
@@ -160,10 +186,19 @@ fn block<'a>(o: &mut String, ops: &'a [Op], depth: usize, copies: &mut Copies<'a
                 );
             }
             Op::TransferToken { from, to, amount } => {
+                let from = fold(from, copies);
+                let call = match constraint(&from, f) {
+                    Some(Constraint::Token2022 { mint, decimals, .. }) => {
+                        format!("transfer_token2022(&from, &to, &p_{mint}, {decimals}, amount)")
+                    }
+                    Some(Constraint::Token { .. }) => "transfer_typed_token(&from, &to, amount)".into(),
+                    None => "transfer_token(&from, &to, amount)".into(),
+                    _ => unreachable!("checker rejected a non-token source"),
+                };
                 let _ = writeln!(
                     o,
-                    "{pad}{{ let from = {}; let to = {}; let amount = {}; cx.transfer_token(&from, &to, amount)?; }}",
-                    val(&fold(from, copies)),
+                    "{pad}{{ let from = {}; let to = {}; let amount = {}; cx.{call}?; }}",
+                    val(&from),
                     val(&fold(to, copies)),
                     val(&fold(amount, copies))
                 );
@@ -252,7 +287,8 @@ fn binary(op: BinOp, a: Val, b: Val) -> Val {
 }
 
 /// Operands are evaluated left to right; `&&` and `||` stop early, as in the source.
-fn val(v: &Val) -> String {
+fn render(v: &Val, f: &Function) -> String {
+    let val = |v: &Val| render(v, f);
     match v {
         Val::Int(n) => format!("{n}u64"),
         Val::Bool(b) => b.to_string(),
@@ -261,7 +297,13 @@ fn val(v: &Val) -> String {
         Val::State { offset, ty } => format!("cx.get_{}({offset})?", ty.name()),
         Val::Now => "cx.now()?".to_string(),
         Val::Balance => "cx.balance()".to_string(),
-        Val::TokenBalance(account) => format!("cx.token_balance(&({}))?", val(account)),
+        Val::TokenBalance(account) => {
+            let method = match constraint(account, f) {
+                Some(Constraint::Token2022 { .. }) => "token2022_balance",
+                _ => "token_balance",
+            };
+            format!("cx.{method}(&({}))?", val(account))
+        }
         Val::Not(inner) => format!("(!{})", val(inner)),
         Val::Binary(op, a, b) => {
             // An unsigned power-of-two divisor cannot fail. Evaluate even a
@@ -288,6 +330,20 @@ fn val(v: &Val) -> String {
     }
 }
 
+fn metadata(c: &Constraint) -> String {
+    let mut out = format!(", \"constraint\": \"{}\"", c.name());
+    if let Some(mint) = c.mint() {
+        let _ = write!(out, ", \"mint\": \"{mint}\"");
+    }
+    if let Constraint::Token2022 { decimals, .. } = c {
+        let _ = write!(out, ", \"decimals\": {decimals}");
+    }
+    if let Some(owner) = c.owner() {
+        let _ = write!(out, ", \"owner\": \"{owner}\"");
+    }
+    out
+}
+
 /// The program's interface: what a client needs to encode a call and read the state.
 pub fn idl(program: &Program) -> String {
     let mut o = String::new();
@@ -296,6 +352,9 @@ pub fn idl(program: &Program) -> String {
     let _ = writeln!(o, "  \"crate\": \"{}\",", crate_name(&program.name));
     let _ = writeln!(o, "  \"stateLen\": {},", program.state_len);
     let _ = writeln!(o, "  \"tokens\": {},", program.tokens);
+    if program.funcs.iter().any(|f| f.constraints.values().any(|c| matches!(c, Constraint::Token2022 { .. }))) {
+        o.push_str("  \"token2022\": true,\n");
+    }
 
     o.push_str("  \"state\": [");
     for (i, f) in program.state.iter().enumerate() {
@@ -316,7 +375,10 @@ pub fn idl(program: &Program) -> String {
         let params: Vec<String> = f
             .params
             .iter()
-            .map(|(n, t)| format!("{{ \"name\": \"{n}\", \"type\": \"{}\" }}", t.name()))
+            .map(|(n, t)| {
+                let extra = f.constraints.get(n).map(metadata).unwrap_or_default();
+                format!("{{ \"name\": \"{n}\", \"type\": \"{}\"{extra} }}", t.name())
+            })
             .collect();
         let _ = write!(
             o,
@@ -406,5 +468,66 @@ mod tests {
         assert!(code.contains("let amount = l_old; cx.transfer"));
         assert!(code.contains("cx.balance() < l_funds"));
         assert!(code.contains("let v = l_old; cx.set_u64"));
+    }
+
+    #[test]
+    fn account_constraints_survive_format_and_lowering() {
+        let src = "vault V { guarded fn f(unused:signer,src:token2022_account(m,6,t),
+            dst:token2022_account(m,6),t:treasury_pda,m:address,ok:bool) {
+            let a:address = src if ok {let x = a transfer_token(x,dst,token_balance(x))}
+            else {let x = m require token_balance(x)>0}
+        } }";
+        let p = crate::compile(src).unwrap();
+        let formatted = crate::fmt::format(src).unwrap();
+        assert!(formatted.contains("src: token2022_account(m, 6, t)"));
+        assert_eq!(crate::fmt::format(&formatted).unwrap(), formatted);
+        let code = rust(&p, "t");
+        assert_eq!(rust(&crate::compile(&formatted).unwrap(), "t"), code);
+        assert!(code.contains("args.finish()?;\n            cx.require_signer(&p_unused)?;"));
+        assert!(code.contains("cx.require_treasury_pda(&p_t)?;"));
+        assert!(code.contains("cx.require_token2022_account(&p_src, &p_m, 6, Some(&p_t))?;"));
+        assert!(code.contains("cx.token2022_balance(&(p_src))?"));
+        assert!(code.contains("cx.token_balance(&(p_m))?"));
+        assert!(code.contains("cx.transfer_token2022(&from, &to, &p_m, 6, amount)?;"));
+        assert!(idl(&p).contains(r#""type": "address", "constraint": "token2022_account", "mint": "m", "decimals": 6, "owner": "t""#));
+        assert!(solana_idl(&p, "11111111111111111111111111111111").contains("token2022_account(m, 6, t)"));
+    }
+
+    #[test]
+    fn typed_and_legacy_routes_are_distinct() {
+        let src = include_str!("../../examples/typed_vault.sust");
+        let p = crate::compile(src).unwrap();
+        assert_eq!(crate::fmt::format(src).unwrap(), src.replace("\r\n", "\n"));
+        let code = rust(&p, "t");
+        assert!(code.contains("cx.transfer_typed_token(&from, &to, amount)?;"));
+        assert!(code.contains("cx.transfer_token2022(&from, &to, &p_mint, 6, amount)?;"));
+        assert!(idl(&p).contains("\"token2022\": true"));
+        let legacy = crate::compile("vault V { guarded fn f(signer:address,token_account:address) {
+            transfer_token(signer,token_account,1) } }").unwrap();
+        assert!(rust(&legacy, "t").contains("cx.transfer_token(&from, &to, amount)?;"));
+        assert!(!idl(&legacy).contains("constraint") && !idl(&legacy).contains("token2022"));
+    }
+
+    #[test]
+    fn reject_ambiguous_or_invalid_accounts() {
+        for (params, body) in [
+            ("x:token2022_account", ""),
+            ("x:token2022_account(m,256),m:address", ""),
+            ("x:token2022_account(m,d),m:address,d:u64", ""),
+            ("x:token_account(m)", ""),
+            ("x:token_account(m),m:signer", ""),
+            ("x:token_account(m,o),m:address,o:bool", ""),
+            ("x:token2022_account(m,6),y:token2022_account(m,9),m:address", ""),
+            ("x:token2022_account(m,6),m:address,y:token_account", "transfer_token(x,y,1)"),
+            ("x:token2022_account(m,6),m:address,y:address", "let z = x transfer_token(z,y,1)"),
+            ("x:token2022_account(m,6),y:token2022_account(n,6),m:address,n:address", "transfer_token(x,y,1)"),
+            ("x:signer", "require token_balance(x)>0"),
+            ("x:treasury_pda", "transfer(x,1)"),
+            ("x:address", "let y:signer=x"),
+        ] {
+            let src = format!("vault V {{ guarded fn f({params}) {{ {body} }} }}");
+            assert!(crate::compile(&src).is_err(), "accepted {src}");
+        }
+        assert!(crate::compile("vault V { state { x: signer } guarded fn f(){} }").is_err());
     }
 }

@@ -201,16 +201,17 @@ function buildServer(authorization) {
       language: {
         file: "one `vault Name { ... }` per .sust file",
         members: "const NAME: type = expr | state { field: type, ... } | guarded fn name(param: type, ...) { ... }",
-        types: "u64, bool, address",
+        types: "u64, bool, address. Parameters also support signer, treasury_pda, token_account(mint, owner) and token2022_account(mint, decimals, owner).",
         statements:
           "let x = expr | self.field = expr | require expr | if expr { } else { } | transfer(to, lamports) | transfer_token(from, to, amount)",
         expressions:
           "+ - * / % (checked: overflow and division by zero stop the call), == != < <= > >=, && || !, now(), balance(), token_balance(account), self.field",
         tokens:
-          "transfer_token moves SPL tokens out of a token account owned by the vault's treasury; token_balance reads any SPL Token account. Token-2022 is not supported.",
-        notIncluded: "loops, user-defined function calls, calls to programs other than System and SPL Token",
+          "transfer_token uses classic SPL or typed Token-2022 TransferChecked. Token-2022 requires matching mint, decimals and extension-free base layouts. See typed_vault.sust.",
+        notIncluded: "loops, user-defined function calls, arbitrary CPI or token extensions",
       },
       signature: "SLH-DSA-SHA2-128s (FIPS 205), pure mode, context 'sust-v1'",
+      v2: "Hosted transaction builders use V1. For domain separation use sustc build --genesis-hash and js/v2.js locally. Never send private keys. See https://sustlanguage.com/docs#v2",
       publicKeyBytes: sust.PK_LEN,
       signatureBytes: sust.SIG_LEN,
       call: "sust_build_call packs a call into as few transactions as fit: OpenSession with the first signature bytes, signature bytes, then the last bytes with Verify and Execute",
@@ -480,7 +481,7 @@ if (LOCAL) {
   }
 
   app.get("/health", (_req, res) => res.json({ ok: true }));
-  for (const name of ["Lang", "Fold", "Protocol", "Artifact", "Effects"]) {
+  for (const name of ["Lang", "Fold", "Protocol", "Artifact", "Effects", "V2", "V2Trace", "Commit"]) {
     const file = path.join(here, "..", "proofs", "Sust", `${name}.lean`);
     app.get(`/proofs/${name}.lean`, (_req, res) => res.type("text/plain").sendFile(file));
   }

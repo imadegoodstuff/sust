@@ -33,6 +33,7 @@ export const WRITE_CHUNK = 1000;
 export const MAX_TRANSACTION = 1232;
 /** The SPL Token program, for programs that use transfer_token or token_balance. */
 export const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+export const TOKEN_2022_PROGRAM = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 export const ASSOCIATED_TOKEN_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 /** First error code of `require` statements. */
 export const REQUIRE_BASE = 0x5400;
@@ -173,6 +174,7 @@ export function encodeCall(idl, name, args = {}) {
   if (extra.length) throw new Error(`${name} has no parameter '${extra[0]}'`);
   const parts = [Buffer.from([fn.selector])];
   const addresses = [];
+  const requiredSigners = [];
   for (const p of fn.params) {
     const v = args[p.name];
     if (v === undefined || v === null) throw new Error(`${name}: missing argument '${p.name}' (${p.type})`);
@@ -183,13 +185,30 @@ export function encodeCall(idl, name, args = {}) {
       parts.push(Buffer.from([v ? 1 : 0]));
     } else if (p.type === "address") {
       const pk = v instanceof PublicKey ? v : new PublicKey(v);
+      if (p.constraint === "signer") requiredSigners.push(pk);
       addresses.push(pk);
       parts.push(pk.toBuffer());
     } else {
       throw new Error(`unknown type ${p.type}`);
     }
   }
-  return { data: Buffer.concat(parts), addresses, tokens: idl.tokens === true };
+  const call = { data: Buffer.concat(parts), addresses, tokens: idl.tokens === true };
+  if (requiredSigners.length) call.requiredSigners = requiredSigners;
+  if (fn.params.some(p => p.constraint === "token2022_account")) call.token2022 = true;
+  return call;
+}
+
+/** Resolve every required signature before paying for a session. */
+export function executionSigners(call, authority, hybridSigner, accountSigners = []) {
+  const signers = new Map([[authority.publicKey.toBase58(), authority]]);
+  if (hybridSigner) signers.set(hybridSigner.publicKey.toBase58(), hybridSigner);
+  for (const pk of call.requiredSigners ?? []) {
+    if (signers.has(pk.toBase58())) continue;
+    const signer = accountSigners.find(s => s.publicKey.equals(pk));
+    if (!signer) throw new Error(`missing signer for constrained account ${pk.toBase58()}`);
+    signers.set(pk.toBase58(), signer);
+  }
+  return [...signers.values()];
 }
 
 /** Hash of an encoded call. OpenSession stores it; Execute must present the same call. */
@@ -281,9 +300,12 @@ export function executeIx(programId, authority, vault, call, hybridSigner = null
   for (const a of [...call.addresses, ...extra]) {
     if (seen.has(a.toBase58())) continue;
     seen.add(a.toBase58());
-    keys.push(key(a, false, true));
+    const signer = call.requiredSigners?.some(pk => pk.equals(a)) ?? false;
+    // A signer can also be the signed SOL recipient.
+    keys.push(key(a, signer, true));
   }
   if (call.tokens && !seen.has(TOKEN_PROGRAM.toBase58())) keys.push(key(TOKEN_PROGRAM, false, false));
+  if (call.token2022 && !seen.has(TOKEN_2022_PROGRAM.toBase58())) keys.push(key(TOKEN_2022_PROGRAM, false, false));
   if (hybridSigner) keys.push(key(hybridSigner, true, false));
   return new TransactionInstruction({ programId, keys, data: Buffer.concat([Buffer.from([4]), call.data]) });
 }
@@ -359,7 +381,7 @@ export function planCall({ programId, authority, vault, call, signature, hybridS
  * pay or read them. If the last transaction fails, the session is closed, the
  * rent returned and the error rethrown; nothing the function did remains.
  */
-export async function sendCall(connection, authority, { programId, idl, keys, fn, args = {}, config, hybrid, edPk, hybridSigner = null, onProgress = null }) {
+export async function sendCall(connection, authority, { programId, idl, keys, fn, args = {}, config, hybrid, edPk, hybridSigner = null, accountSigners = [], onProgress = null }) {
   const started = Date.now();
   if (config !== undefined && keys.config !== undefined) throw new Error("supply only one vault config");
   if (config === undefined) config = keys.config;
@@ -389,6 +411,7 @@ export async function sendCall(connection, authority, { programId, idl, keys, fn
   const state = decodeConfiguredVault(programId, expected, info, idl);
 
   const call = encodeCall(idl, fn, args);
+  const executeSigners = executionSigners(call, authority, hybridSigner, accountSigners);
   const message = callMessage(programId, vault, state.nonce, callHash(call.data));
   const signature = keys.sign ? Buffer.from(await keys.sign(Buffer.from(message))) : signCall(keys.secretKey, message);
   if (!verifyCall(state.pqPk, message, signature)) throw new Error("the signature does not verify with the vault's key");
@@ -408,7 +431,7 @@ export async function sendCall(connection, authority, { programId, idl, keys, fn
   const signatures = [];
   for (let i = 0; i < plan.length; i++) {
     const last = i === plan.length - 1;
-    const signers = last && hybridSigner ? [authority, hybridSigner] : [authority];
+    const signers = last ? executeSigners : [authority];
     try {
       signatures.push(await sendAndConfirmTransaction(connection, new Transaction().add(...plan[i]), signers, { commitment: "confirmed" }));
     } catch (e) {

@@ -144,11 +144,23 @@ fn field(name: &str, ty: Type) -> String {
 /// `address` is a base58 program id validated by the CLI. All other dynamic
 /// names are Sust identifiers (ASCII letters, underscores and digits).
 pub fn solana_idl(p: &Program, address: &str) -> String {
+    interface(p, address, false)
+}
+
+pub fn solana_idl_v2(p: &Program, address: &str) -> String {
+    interface(p, address, true)
+}
+
+fn interface(p: &Program, address: &str, v2: bool) -> String {
     let mut o = format!(
         "{{\n  \"address\": \"{address}\",\n  \"metadata\": {{\"name\": \"{}\", \"version\": \"0.1.0\", \"spec\": \"0.1.0\"}},\n",
         crate_name(&p.name)
     );
-    o.push_str(RUNTIME);
+    if v2 {
+        o.push_str(include_str!("v2-idl.inc"));
+    } else {
+        o.push_str(RUNTIME);
+    }
     let state: Vec<_> = p.state.iter().map(|f| field(&f.name, f.ty)).collect();
     let _ =
         writeln!(o, r#"    {{"name": "VaultState", "type": {{"kind": "struct", "fields": [{}]}}}},"#, state.join(", "));
@@ -161,7 +173,19 @@ pub fn solana_idl(p: &Program, address: &str) -> String {
         }
         let _ = write!(o, "      {{\"name\": \"{}\"", f.name);
         if !f.params.is_empty() {
-            let params: Vec<_> = f.params.iter().map(|(n, t)| field(n, *t)).collect();
+            let params: Vec<_> = f.params.iter().map(|(n, t)| {
+                if let Some(c) = f.constraints.get(n) {
+                    let accounts = match c {
+                        crate::parse::Constraint::Signer => "append as a signer",
+                        crate::parse::Constraint::TreasuryPda => "must equal the fixed treasury PDA",
+                        crate::parse::Constraint::Token { .. } => "append account; transfers require writable accounts and SPL Token",
+                        crate::parse::Constraint::Token2022 { .. } => "append account and mint, no extensions; transfers require writable token accounts and Token-2022 (TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb)",
+                    };
+                    format!(r#"{{"name": "{n}", "type": "pubkey", "docs": ["{}: {accounts}."]}}"#, c.spelling())
+                } else {
+                    field(n, *t)
+                }
+            }).collect();
             let _ = write!(o, ", \"fields\": [{}]", params.join(", "));
         }
         o.push('}');
@@ -172,6 +196,11 @@ pub fn solana_idl(p: &Program, address: &str) -> String {
             o.push(',');
         }
         let _ = write!(o, "\n    {{\"code\": {}, \"name\": \"{name}\"}}", 0x5300 + i);
+    }
+    if v2 {
+        for (i, name) in ["SessionExpired", "WrongDomain", "RecoveryPending", "RecoveryNotReady", "StaleKey"].iter().enumerate() {
+            let _ = write!(o, ",\n    {{\"code\": {}, \"name\": \"{name}\"}}", 0x5313 + i);
+        }
     }
     for r in &p.requires {
         let _ = write!(

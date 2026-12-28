@@ -4,8 +4,11 @@
 //! file    := "vault" IDENT "{" member* "}"
 //! member  := "const" IDENT ":" type "=" expr
 //!          | "state" "{" (IDENT ":" type ","?)* "}"
-//!          | "guarded" "fn" IDENT "(" (IDENT ":" type),* ")" block
+//!          | "guarded" "fn" IDENT "(" (IDENT ":" param_type),* ")" block
 //! type    := "u64" | "bool" | "address"
+//! param_type := type | "signer" | "treasury_pda"
+//!          | "token_account" ("(" IDENT ("," IDENT)? ")")?
+//!          | "token2022_account" "(" IDENT "," INT ("," IDENT)? ")"
 //! block   := "{" stmt* "}"
 //! stmt    := "let" IDENT (":" type)? "=" expr
 //!          | "self" "." IDENT "=" expr
@@ -80,9 +83,65 @@ pub struct Field {
 }
 
 #[derive(Debug)]
+pub struct Param {
+    pub name: String,
+    pub ty: Type,
+    pub constraint: Option<Constraint>,
+    pub pos: Pos,
+}
+
+/// Account types are contextual: existing variables named `signer`, etc.
+/// stay valid. A constraint refines a signed address, not its wire type.
+#[derive(Clone, Debug)]
+pub enum Constraint {
+    Signer,
+    TreasuryPda,
+    Token { mint: Option<String>, owner: Option<String> },
+    Token2022 { mint: String, decimals: u8, owner: Option<String> },
+}
+
+impl Constraint {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Signer => "signer",
+            Self::TreasuryPda => "treasury_pda",
+            Self::Token { .. } => "token_account",
+            Self::Token2022 { .. } => "token2022_account",
+        }
+    }
+
+    pub fn mint(&self) -> Option<&str> {
+        match self {
+            Self::Token { mint, .. } => mint.as_deref(),
+            Self::Token2022 { mint, .. } => Some(mint),
+            _ => None,
+        }
+    }
+
+    pub fn owner(&self) -> Option<&str> {
+        match self {
+            Self::Token { owner, .. } | Self::Token2022 { owner, .. } => owner.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn spelling(&self) -> String {
+        let Some(mint) = self.mint() else { return self.name().into() };
+        let mut args = mint.to_string();
+        if let Self::Token2022 { decimals, .. } = self {
+            args.push_str(&format!(", {decimals}"));
+        }
+        if let Some(owner) = self.owner() {
+            args.push_str(&format!(", {owner}"));
+        }
+        format!("{}({args})", self.name())
+    }
+}
+
+#[derive(Debug)]
 pub struct Func {
     pub name: String,
-    pub params: Vec<Field>,
+    pub params: Vec<Param>,
     pub body: Vec<Stmt>,
     pub pos: Pos,
     /// The body's closing `}`.
@@ -276,6 +335,45 @@ impl Parser {
         Ok(t)
     }
 
+    fn param(&mut self) -> Result<Param, Error> {
+        let pos = self.pos();
+        let name = self.name("a parameter name")?;
+        self.expect_sym(":")?;
+        let constraint = if self.eat_word("signer") {
+            Constraint::Signer
+        } else if self.eat_word("treasury_pda") {
+            Constraint::TreasuryPda
+        } else if self.is_word("token_account") || self.is_word("token2022_account") {
+            let is_2022 = self.is_word("token2022_account");
+            self.at += 1;
+            if !is_2022 && !self.is_sym("(") {
+                Constraint::Token { mint: None, owner: None }
+            } else {
+                self.expect_sym("(")?;
+                let mint = self.name("a mint parameter")?;
+                let decimals = if is_2022 {
+                    self.expect_sym(",")?;
+                    let Tok::Int(n @ 0..=255) = *self.peek() else {
+                        return Err(self.error("Token-2022 decimals must be an integer literal in 0..=255"));
+                    };
+                    self.at += 1;
+                    Some(n as u8)
+                } else {
+                    None
+                };
+                let owner = if self.eat_sym(",") { Some(self.name("an owner parameter")?) } else { None };
+                self.expect_sym(")")?;
+                match decimals {
+                    Some(decimals) => Constraint::Token2022 { mint, decimals, owner },
+                    None => Constraint::Token { mint: Some(mint), owner },
+                }
+            }
+        } else {
+            return Ok(Param { name, ty: self.ty()?, constraint: None, pos });
+        };
+        Ok(Param { name, ty: Type::Address, constraint: Some(constraint), pos })
+    }
+
     fn vault(&mut self) -> Result<Vault, Error> {
         self.expect_word("vault")?;
         let name = self.name("a vault name")?;
@@ -322,11 +420,7 @@ impl Parser {
                 self.expect_sym("(")?;
                 let mut params = vec![];
                 while !self.is_sym(")") {
-                    let pos = self.pos();
-                    let name = self.name("a parameter name")?;
-                    self.expect_sym(":")?;
-                    let ty = self.ty()?;
-                    params.push(Field { name, ty, pos });
+                    params.push(self.param()?);
                     if !self.eat_sym(",") && !self.is_sym(")") {
                         return Err(self.error(format!("expected ',' or ')', found {}", self.describe())));
                     }

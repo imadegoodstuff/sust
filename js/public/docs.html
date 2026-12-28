@@ -40,12 +40,14 @@
           <a href="#state">State &amp; conditions</a>
           <a href="#transfers">SOL &amp; SPL transfers</a>
           <a href="#guards">Guarded calls</a>
+          <a href="#v2">V2 &amp; recovery</a>
         </div>
         <div><b>Developer tools</b>
           <a href="#compiler">Compiler CLI</a>
           <a href="#analysis">Compile-time security</a>
           <a href="#toolchain">VS Code &amp; tools</a>
           <a href="#verification">Verify a build</a>
+          <a href="#benchmark">Security benchmark</a>
           <a href="#deploy">Local deployment</a>
           <a href="#sdk">JavaScript SDK</a>
           <a href="#keys">Keys &amp; migration</a>
@@ -146,7 +148,7 @@ cargo test -p sustc</pre></figure>
           <dt>now()</dt><dd>Read the cluster clock in Unix seconds. The allowance example uses a window of <code>24 * 60 * 60</code>.</dd>
           <dt>balance()</dt><dd>Read the treasury balance in lamports. One SOL is 1,000,000,000 lamports.</dd>
           <dt>transfer(to, amount)</dt><dd>Pay lamports from the treasury via the System program.</dd>
-          <dt>token_balance(account)</dt><dd>Read a classic SPL token account in base units, not display units.</dd>
+          <dt>token_balance(account)</dt><dd>Read a classic SPL or constrained Token-2022 account in base units.</dd>
           <dt>transfer_token(from, to, amount)</dt><dd>Move base units between token accounts of the same mint. The source must be controlled by the treasury. A wallet address is not a destination token account.</dd>
         </dl>
         <p>For a six-decimal mint, <code>125_000_000</code> base units represent 125 tokens. In <a href="/?example=token_vault.sust#try">token_vault.sust</a>, call <code>configure</code> before <code>pay</code>. The separate <code>sweep</code> function moves the full balance without applying the payment cap.</p>
@@ -163,6 +165,24 @@ cargo test -p sustc</pre></figure>
         </ol>
         <p>The SDK packs multiple instructions per transaction. The exact count varies with the accounts touched. See the <a href="/#tests">recorded local measurements</a>.</p>
       </section>
+      <section id="v2">
+        <div class="eyebrow">Language · explicit build target</div>
+        <h2>V2 &amp; recovery</h2>
+        <p>Obtain the full 32-byte genesis hash from a trusted cluster configuration. Match it against your RPC, then build a separate binary per cluster. A Solana program cannot discover the cluster genesis at runtime. Deploying the same pinned binary elsewhere would reuse its domain.</p>
+        <figure><figcaption>Build and check the target</figcaption><pre>test "$(solana genesis-hash -u "$RPC")" = "$GENESIS" &amp;&amp; \
+  sustc build examples/restricted.sust --verify --strict \
+    --genesis-hash "$GENESIS" --program-id "$PROGRAM" --out deploy-v2</pre></figure>
+        <p>Inspect <code>restricted.domain.json</code> and the eight-instruction Solana IDL. V2 uses tags 32–39 only. The default build, hosted instruction builders and existing vaults remain V1. V2 creates a new vault; no balances or keys move automatically.</p>
+        <h3>What you authorize</h3>
+        <p>The SLH-DSA context is <code>sust-v2</code>. The digest binds version, algorithm, genesis hash, program ID, vault, key version, nonce, expiry slot, action and payload hash. The <a href="https://github.com/imadegoodstuff/sust/blob/main/js/V2.md">V2 SDK</a> checks the RPC genesis before signing. Keep the original vault address across key rotations.</p>
+        <dl>
+          <dt>Sessions</dt><dd>One session per current role, valid for up to 1,200 slots. An operator can close their own session. After expiry anyone can clean it up, but rent returns only to the recorded authority.</dd>
+          <dt>Rotation</dt><dd>The operator and current PQ key authorize new keys, with an Ed25519 cosigner for hybrid vaults. Rotation preserves the mode and increments the key version and nonce.</dd>
+          <dt>Recovery</dt><dd>Independent recovery and PQ keys propose a change. The operator can cancel a pending proposal. Anyone can finalize after the configured 150–10,000,000 slot delay. Finalization advances both counters.</dd>
+        </dl>
+        <h3>Typed accounts &amp; CPI</h3>
+        <p><a href="/?example=typed_vault.sust#try">Open typed_vault.sust</a> to see <code>signer</code>, <code>treasury_pda</code>, <code>token_account</code> and <code>token2022_account(mint, 6, treasury)</code>. Pass additional signers via <code>accountSigners</code> in the JS SDK. Token-2022 uses the fixed program and <code>TransferChecked</code>. Only base layouts are accepted: no hooks, fees or immutable-owner extensions.</p>
+      </section>
       <section id="compiler">
         <div class="eyebrow">Developer tools</div>
         <h2>Compiler CLI</h2>
@@ -178,7 +198,7 @@ sustc build examples/vault.sust</pre></figure>
         <p><code>idl</code> describes the state layout, functions and source locations of checks. <code>emit</code> prints generated Rust. The generator propagates immutable copies, simplifies arithmetic identities and discards constant branches without dropping required checked operations. <code>build</code> uses <code>cargo build-sbf --arch v3</code> with release optimization and LTO. These are source and backend optimizations, not a promise of lower CU for every program.</p>
         <p><code>build</code> writes the binary, Sust IDL, policy report and Solana IDL: <code>vault.so</code>, <code>vault.json</code>, <code>vault.audit.json</code> and <code>vault.solana.json</code>. Use <code>compile</code> for all text outputs in a single JSON object without a Solana toolchain.</p>
         <figure><figcaption>Bind a known deployment</figcaption><pre>sustc solana-idl examples/vault.sust --program-id "$PROGRAM"</pre></figure>
-        <p>The Solana IDL describes the six runtime instructions. The address is empty until supplied. Each guarded function is a variant of <code>execute</code>, not an independent instruction. <code>write</code> needs raw signature bytes appended to its header. See <a href="https://github.com/imadegoodstuff/sust/blob/main/sustc/SOLANA.md">wire format &amp; Anchor clients ↗</a>.</p>
+        <p>The default Solana IDL describes six V1 instructions. A V2 build emits eight. The address is empty until supplied. Each guarded function is a variant of <code>execute</code>, not an independent instruction. <code>write</code> needs raw signature bytes appended to its header. See <a href="https://github.com/imadegoodstuff/sust/blob/main/sustc/SOLANA.md">wire format &amp; Anchor clients ↗</a>.</p>
       </section>
       <section id="analysis">
         <div class="eyebrow">Developer tools</div>
@@ -199,13 +219,16 @@ sustc audit examples/restricted.sust --strict</pre></figure>
           <dt>S101 · recipient</dt><dd>Destination not traced to an address in entry state on every incoming path. This checks the binding, not how the stored address was chosen.</dd>
           <dt>S102 / S103</dt><dd>Constant-true requirement or no inferred fixed upper bound on a payment. A dynamic spending limit may still be intentional.</dd>
           <dt>S201–203 · u64</dt><dd>Interval checks cannot exclude overflow, underflow or a zero divisor. Constants that fail are errors. Dynamic operations remain checked on chain.</dd>
-          <dt>S301 · effects</dt><dd>A state write follows an external transfer on a possible path. This ordering warning is not evidence of reentrancy. The stock runtime targets only System and classic SPL Token.</dd>
+          <dt>S301 · effects</dt><dd>A state write follows an external transfer on a possible path. This ordering warning is not evidence of reentrancy. CPI targets are fixed.</dd>
           <dt>S401 · runtime</dt><dd>Build-time source comparison checks the runtime and SLH verifier source and manifests against the compiler baseline. Strict and verified builds reject differences. Nonce consumption is enforced by the runtime, not proven by a warning-free source report.</dd>
           <dt>S402 · networks</dt><dd>Pass repeated <code>--target network:programId</code> flags. The compiler warns if the same program ID is supplied for different clusters. It cannot infer deployments you do not list.</dd>
+          <dt>S501–503 · budget</dt><dd>Spending exceeds the cap on every completing path, the cap cannot be established, or its declaration is not a constant u64.</dd>
         </dl>
         <figure><figcaption>Check the planned deployment IDs</figcaption><pre>sustc audit examples/restricted.sust --strict \
   --target "devnet:$DEV_PROGRAM" --target "mainnet:$MAIN_PROGRAM"</pre></figure>
         <p><code>--strict</code> fails on warnings. Checks use the resolved tree, path conditions and conservative ranges, not symbolic proofs of arbitrary policies. Validate your own requirements and deployment configuration independently.</p>
+        <h3>Spending bounds</h3>
+        <p>Declare <code>const MAX_SOL_PER_CALL: u64 = 1_000_000</code> inside a vault to set a per-call budget in lamports. Use <code>--strict</code> to reject calls whose total SOL spending cannot be bounded within that amount. This is a compile-time policy, not a generated runtime guard. The Security tab lists state reads, writes, signed account constraints and transfer bounds for each entry point.</p>
         <h3>Compute units</h3>
         <p>Each function’s estimate combines the recorded 398,557 CU Verify sample with a weighted Execute cost for dispatch, parameters, operations, transfers and the more expensive branch. Solana does not charge a fixed gas price per expression. This is neither a transaction limit nor a fee quote. Session creation, signature uploads and priority fees are excluded. Simulate the exact transactions for a budget.</p>
       </section>
@@ -237,6 +260,19 @@ sustc build examples/restricted.sust --strict --verify --out deploy
 node js/verify-restricted.js deploy</pre></figure>
         <p>The final command starts an isolated local validator, matches the loaded binary to the build and exercises the fixture’s payment, rejection and nonce behavior using temporary keys and test lamports. This is an execution test, separate from the proof.</p>
         <p><a href="/proofs/Artifact.lean">Artifact certificate</a> checks include layout, selector agreement, typed field accesses and the modeled body. <a href="/proofs/Effects.lean">Effect lemmas</a> cover modeled transfers. The extractor, full source-to-Rust equivalence, compiler backend, real signature verification and compiled machine code are not proved by this gate. Unsupported generated shapes fail the gate.</p>
+      </section>
+      <section id="benchmark">
+        <div class="eyebrow">Developer tools</div>
+        <h2>Security benchmark</h2>
+        <p><a href="/security-v2.json">Recorded V2 run · JSON</a> · <a href="https://github.com/imadegoodstuff/sust/blob/main/scripts/benchmark-v2.sh">Reproduction script ↗</a></p>
+        <p>On a disposable Solana 4.1.2 validator, the deployed V2 bytes matched the build. The hybrid payment’s final transaction consumed 448,067 CU. The suite checked expired-session refunds, stale nonces, key rotation, cancellation and delayed recovery. A separate typed fixture moved 750,000 Token-2022 base units and preserved the total supply held by both accounts.</p>
+        <figure><figcaption>Linux or WSL · see release prerequisites</figcaption><pre>bash scripts/benchmark-v2.sh</pre></figure>
+        <p>Fresh ledgers and keys change the genesis, binary and measured CU. The reproducibility test instead uses a fixed synthetic genesis and a locked toolchain. The <a href="/results.json">earlier V1 differential dataset</a> is separate.</p>
+        <h3>Reproduce a release</h3>
+        <figure><figcaption>Use a fresh directory and a trusted checkout</figcaption><pre>python3 tools/release/release.py create examples/restricted.sust bundle --genesis-hash "$GENESIS"
+python3 tools/release/release.py verify examples/restricted.sust bundle --genesis-hash "$GENESIS"</pre></figure>
+        <p>Each command builds twice in clean directories. Compare the unsigned certificate, program bytes, domain, IDLs, Rust, dependency lock and Lean instance. Separately verify finalized on-chain bytes and the upgrade authority with <code>deployment.py</code>. The <a href="https://github.com/imadegoodstuff/sust/tree/main/tools/release">optional immutable workflow</a> requires independent approval before irreversible finalization.</p>
+        <p><a href="/proofs/V2.lean">V2 policy</a> · <a href="/proofs/V2Trace.lean">Lifecycle</a> · <a href="/proofs/Commit.lean">Commit &amp; rollback</a>. These proofs model the checks and effects. The certificate establishes reproducibility, not formal equivalence of the final binary.</p>
       </section>
       <section id="deploy">
         <div class="eyebrow">Developer tools</div>
@@ -328,7 +364,7 @@ export async function pay(connection, payer, programId, to, publicKey, sign) {
         <dl>
           <dt>must be bool</dt><dd>Use a comparison such as <code>require amount &gt; 0</code>. A number is not a condition.</dd>
           <dt>require:N</dt><dd>The condition at line N failed at runtime. Read the source and IDL for the deployed build, not a later edit.</dd>
-          <dt>NotTokenAccount</dt><dd>Pass the token account, not a wallet or mint. Check that the token uses classic SPL.</dd>
+          <dt>NotTokenAccount</dt><dd>Pass the token account, not a wallet or mint. Check the token program and layout. Token-2022 requires constrained parameters and no extensions.</dd>
           <dt>StaleNonce</dt><dd>Another call already used this nonce. Read the current vault state and have the user approve a new call before signing again.</dd>
           <dt>HTTP 402</dt><dd>Check the prepaid balance and spending limit. Obtain a new quote before changing the approved maximum.</dd>
           <dt>HTTP 409</dt><dd>The ID is already linked to a different operation. Use a new ID only for a genuinely new request.</dd>
@@ -337,8 +373,8 @@ export async function pay(connection, payer, programId, to, publicKey, sign) {
       <section id="scope">
         <div class="eyebrow">Reference</div>
         <h2>Proofs &amp; limits</h2>
-        <p>Sust is an unaudited developer preview. No loops, helper functions, arbitrary external calls or Token-2022 operations are supported. The Solana fee payer still signs with Ed25519.</p>
-        <p>The <a href="/#proofs">Lean proofs</a> cover a handwritten model and <a href="#verification">checks on extracted artifacts</a>. They do not prove the Rust implementation, real SPL operations or cryptographic security. The signed message does not include a cluster identifier. Keep program IDs and keys distinct between networks.</p>
+        <p>Sust is an unaudited developer preview. No loops, helper functions, arbitrary external calls or token extensions are supported. The Solana fee payer still signs with Ed25519.</p>
+        <p>The <a href="/#proofs">Lean proofs</a> cover a model and <a href="#verification">checks on extracted artifacts</a>. They do not prove the Rust implementation, real SPL operations or cryptographic security. V1 lacks cluster binding; use <a href="#v2">V2</a> and separate programs and keys between networks.</p>
         <p><a href="/#tests">View measured results</a> or <a href="/results.json">inspect the raw data</a>.</p>
       </section>
       <footer><a href="#start">↑ Back to top</a><a href="https://github.com/imadegoodstuff/sust">Source on GitHub ↗</a></footer>

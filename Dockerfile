@@ -5,7 +5,7 @@ FROM rust:1-alpine AS compiler
 WORKDIR /src/sustc
 COPY sustc/Cargo.toml ./
 COPY runtime/Cargo.toml /src/runtime/
-COPY runtime/src/lib.rs /src/runtime/src/
+COPY runtime/src/*.rs /src/runtime/src/
 COPY crates/sust-slh/Cargo.toml /src/crates/sust-slh/
 COPY crates/sust-slh/src/lib.rs /src/crates/sust-slh/src/
 COPY sustc/src ./src

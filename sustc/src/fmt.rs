@@ -162,7 +162,10 @@ impl Printer {
     }
 
     fn func(&mut self, f: &Func) {
-        let params: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, p.ty.name())).collect();
+        let params: Vec<String> = f.params.iter().map(|p| {
+            let ty = p.constraint.as_ref().map_or_else(|| p.ty.name().to_string(), |c| c.spelling());
+            format!("{}: {ty}", p.name)
+        }).collect();
         let head = format!("guarded fn {}({})", f.name, params.join(", "));
         if f.body.is_empty() && self.empty_until(f.end) {
             self.push(1, &format!("{head} {{}}"));

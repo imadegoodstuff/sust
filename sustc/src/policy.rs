@@ -1,8 +1,13 @@
 //! Additional, opt-in-strict typing rules for guarded functions. Work on the
-//! resolved program, keeping the parallel AST solely for source positions.
-use crate::check::{Op, Program, Val};
+//! resolved program, using the parallel AST for positions and the opt-in
+//! budget declaration (constant declarations do not survive lowering).
+#[path = "effects.rs"]
+mod effects;
+
+use crate::check::{Function, Op, Program, StateField, Val};
 use crate::lex::Pos;
-use crate::parse::{BinOp as B, Expr, ExprKind, Stmt, Type, Vault};
+use crate::parse::{BinOp as B, Constraint, Expr, ExprKind, Stmt, Type, Vault};
+use effects::{Budget, Effects, Kind, Spend};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Heuristic weights, not prices or bounds. Reference: results.json, local
@@ -19,14 +24,17 @@ pub struct Diagnostic {
     suggestion: &'static str,
 }
 
-struct Cost<'a> {
-    name: &'a str,
+struct FunctionReport<'a> {
+    function: &'a Function,
     execute: u64,
+    effects: Effects,
 }
 
 pub struct Report<'a> {
     warnings: Vec<Diagnostic>,
-    costs: Vec<Cost<'a>>,
+    functions: Vec<FunctionReport<'a>>,
+    state: &'a [StateField],
+    budget: Budget,
 }
 
 impl Report<'_> {
@@ -88,14 +96,15 @@ impl Report<'_> {
             d.code, d.pos.line, d.pos.col, d.message, d.suggestion
         )).collect::<Vec<_>>().join(",");
         let functions = self
-            .costs
+            .functions
             .iter()
             .map(|f| {
                 format!(
-                    r#"{{"name":"{}","estimatedCu":{},"executeCu":{},"verifyCu":{VERIFY}}}"#,
-                    f.name,
+                    r#"{{"name":"{}","estimatedCu":{},"executeCu":{},"verifyCu":{VERIFY},"effects":{}}}"#,
+                    f.function.name,
                     f.execute + VERIFY,
-                    f.execute
+                    f.execute,
+                    f.effects.json(self.state, self.budget, f.function)
                 )
             })
             .collect::<Vec<_>>()
@@ -105,7 +114,7 @@ impl Report<'_> {
                 r#"{{"schema":1,"warningCount":{},"diagnostics":[{}],"functions":[{}],"#,
                 r#""estimate":"Static Verify + Execute estimate, not a limit. Excludes session, uploads and fees.","#,
                 r#""runtimeAssumptions":["Signed program, vault, nonce, selector and arguments","#,
-                r#""Checked nonce increment before dispatch","System and classic SPL Token CPIs only"],"#,
+                r#""Checked nonce increment before dispatch","System and runtime-supported SPL Token CPIs only"],"#,
                 r#""scope":"Source policy checks; assumes the stock runtime. Not a proof of the deployed binary."}}"#
             ),
             self.warnings.len(),
@@ -131,13 +140,36 @@ fn slot(v: &Val) -> Option<Slot> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Range(u64, u64);
 const ANY: Range = Range(0, u64::MAX);
+
+impl Range {
+    // Enclose results of successful checked operations. A failing operation
+    // has no continuation; never infer a wrapped result from an endpoint.
+    fn binary(self, op: B, rhs: Self) -> Self {
+        let (Range(a, b), Range(c, d)) = (self, rhs);
+        match op {
+            B::Add => Range(a.saturating_add(c), b.saturating_add(d)),
+            B::Mul => Range(a.saturating_mul(c), b.saturating_mul(d)),
+            B::Sub => Range(a.saturating_sub(d), b.saturating_sub(c)),
+            B::Div => Range(a / d.max(1), b / c.max(1)),
+            B::Rem => Range(0, b.min(d.saturating_sub(1))),
+            _ => ANY,
+        }
+    }
+}
 
 #[derive(Default, Clone)]
 struct Facts {
     ranges: BTreeMap<Slot, Range>,
+    // (x, y) means x <= y. Copies give two edges. Keep no relation to
+    // volatile reads such as balance(), or to an old version of a field.
+    orders: BTreeSet<(Slot, Slot)>,
+    spend: Spend,
+    // Only constrained parameters and their immutable aliases select the
+    // Token-2022 operation in code generation. Equality is not a type cast.
+    token2022: BTreeSet<Slot>,
     // Destinations must come from, or be checked against, entry state.
     destinations: BTreeSet<Slot>,
     interacted: bool,
@@ -148,17 +180,36 @@ impl Facts {
         slot(v).is_some_and(|s| self.destinations.contains(&s))
     }
 
-    fn bind(&mut self, s: Slot, range: Range, trusted: bool) {
+    fn forget(&mut self, s: &Slot) {
+        self.ranges.remove(s);
+        self.destinations.remove(s);
+        self.token2022.remove(s);
+        self.orders.retain(|(x, y)| x != s && y != s);
+    }
+
+    fn bind(&mut self, s: Slot, range: Range, value: &Val, ty: Type) {
+        let trusted = self.trusted(value);
+        if matches!(s, Slot::Field(_)) {
+            self.forget(&s);
+        } else if slot(value).is_some_and(|source| self.token2022.contains(&source)) {
+            self.token2022.insert(s.clone());
+        }
+        if ty == Type::U64 {
+            if let Some(source) = slot(value).filter(|source| source != &s) {
+                self.orders.insert((source.clone(), s.clone()));
+                self.orders.insert((s.clone(), source));
+            }
+        }
         self.ranges.insert(s.clone(), range);
         if trusted {
             self.destinations.insert(s);
-        } else {
-            self.destinations.remove(&s);
         }
     }
 
     fn join(&mut self, rhs: &Self) {
+        self.spend.join(rhs.spend);
         self.interacted |= rhs.interacted;
+        self.orders.retain(|edge| rhs.orders.contains(edge));
         self.destinations.retain(|s| rhs.destinations.contains(s));
         self.ranges.retain(|s, l| {
             if let Some(r) = rhs.ranges.get(s) {
@@ -168,6 +219,53 @@ impl Facts {
                 false
             }
         });
+    }
+
+    fn range(&self, v: &Val) -> Range {
+        match v {
+            Val::Int(n) => Range(*n, *n),
+            Val::Binary(op, x, y) => self.range(x).binary(*op, self.range(y)),
+            _ => slot(v)
+                .and_then(|s| self.ranges.get(&s).copied())
+                .unwrap_or(ANY),
+        }
+    }
+
+    fn narrow(&mut self, s: Slot, bound: Range) {
+        // Only copy endpoints along non-strict edges. In particular, a cycle
+        // never increments an endpoint one u64 at a time. Ignore conflicting
+        // refinements rather than treating them as a reachability decision.
+        let mut pending = vec![(s, bound)];
+        while let Some((s, bound)) = pending.pop() {
+            let old = self.ranges.get(&s).copied().unwrap_or(ANY);
+            let new = Range(old.0.max(bound.0), old.1.min(bound.1));
+            if new == old || new.0 > new.1 {
+                continue;
+            }
+            self.ranges.insert(s.clone(), new);
+            for (x, y) in &self.orders {
+                if *x == s && new.0 > old.0 {
+                    pending.push((y.clone(), Range(new.0, u64::MAX)));
+                }
+                if *y == s && new.1 < old.1 {
+                    pending.push((x.clone(), Range(0, new.1)));
+                }
+            }
+        }
+    }
+
+    fn assume_le(&mut self, a: &Val, b: &Val, strict: bool) {
+        let (x, y) = (self.range(a), self.range(b));
+        let gap = u64::from(strict);
+        if let (Some(left), Some(right)) = (slot(a), slot(b)) {
+            self.orders.insert((left, right));
+        }
+        if let Some(s) = slot(a) {
+            self.narrow(s, Range(0, y.1.saturating_sub(gap)));
+        }
+        if let Some(s) = slot(b) {
+            self.narrow(s, Range(x.0.saturating_add(gap), u64::MAX));
+        }
     }
 
     fn assume(&mut self, v: &Val, truth: bool) {
@@ -202,42 +300,42 @@ impl Facts {
                 }
             }
         }
-        let (s, k, op) = match (&**a, &**b) {
-            (v, Val::Int(k)) => (slot(v), *k, op),
-            (Val::Int(k), v) => (
-                slot(v),
-                *k,
-                match op {
-                    B::Lt => B::Gt,
-                    B::Le => B::Ge,
-                    B::Gt => B::Lt,
-                    B::Ge => B::Le,
-                    x => x,
-                },
-            ),
-            _ => return,
-        };
-        let Some(s) = s else { return };
-        let r = self.ranges.entry(s).or_insert(ANY);
         match op {
-            B::Eq => *r = Range(k, k),
-            B::Lt => r.1 = r.1.min(k.saturating_sub(1)),
-            B::Le => r.1 = r.1.min(k),
-            B::Gt => r.0 = r.0.max(k.saturating_add(1)),
-            B::Ge => r.0 = r.0.max(k),
-            B::Ne if k == 0 => r.0 = r.0.max(1),
+            B::Eq => {
+                self.assume_le(a, b, false);
+                self.assume_le(b, a, false);
+            }
+            B::Lt | B::Le => self.assume_le(a, b, op == B::Lt),
+            B::Gt | B::Ge => self.assume_le(b, a, op == B::Gt),
+            B::Ne => {
+                for (x, y) in [(a, b), (b, a)] {
+                    if matches!(**y, Val::Int(0)) {
+                        if let Some(s) = slot(x) {
+                            self.narrow(s, Range(1, u64::MAX));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
 }
 
 impl Report<'_> {
-    fn expr(&mut self, facts: &Facts, v: &Val, e: &Expr, cu: &mut u64) -> Range {
+    fn expr(
+        &mut self,
+        facts: &Facts,
+        v: &Val,
+        e: &Expr,
+        cu: &mut u64,
+        effects: &mut Effects,
+    ) -> Range {
+        effects.read(v);
         *cu += 4;
         match (v, &e.kind) {
             (Val::Int(n), _) => Range(*n, *n),
             (Val::Binary(op, a, b), ExprKind::Binary(_, left, right)) => {
-                let x = self.expr(facts, a, left, cu);
+                let x = self.expr(facts, a, left, cu, effects);
                 if matches!(
                     (op, &**a),
                     (B::And, Val::Bool(false)) | (B::Or, Val::Bool(true))
@@ -247,54 +345,45 @@ impl Report<'_> {
                 let y = if matches!(op, B::And | B::Or) {
                     let mut short = facts.clone();
                     short.assume(a, *op == B::And);
-                    self.expr(&short, b, right, cu)
+                    self.expr(&short, b, right, cu, effects)
                 } else {
-                    self.expr(facts, b, right, cu)
+                    self.expr(facts, b, right, cu, effects)
                 };
                 *cu += 12;
                 match op {
                     B::Add | B::Mul => {
-                        let (lo, hi) = if *op == B::Add {
-                            (x.0.saturating_add(y.0), x.1.checked_add(y.1))
+                        let upper = if *op == B::Add {
+                            x.1.checked_add(y.1)
                         } else {
-                            (x.0.saturating_mul(y.0), x.1.checked_mul(y.1))
+                            x.1.checked_mul(y.1)
                         };
-                        if hi.is_none() {
+                        if upper.is_none() {
                             self.warn("S201", e.pos, "Cannot exclude u64 overflow. Checked arithmetic will abort on overflow.",
                                       "Bound the operands with require before this operation.");
                         }
-                        Range(lo, hi.unwrap_or(u64::MAX))
                     }
-                    B::Sub => {
-                        if x.0 < y.1 {
-                            self.warn("S202", e.pos, "Cannot exclude u64 underflow.",
-                                      "Check that the minuend is at least the subtrahend before subtraction.");
-                        }
-                        Range(x.0.saturating_sub(y.1), x.1.saturating_sub(y.0))
+                    B::Sub if x.0 < y.1 => {
+                        self.warn(
+                            "S202",
+                            e.pos,
+                            "Cannot exclude u64 underflow.",
+                            "Check that the minuend is at least the subtrahend before subtraction.",
+                        );
                     }
-                    B::Div | B::Rem => {
-                        if y.0 == 0 {
-                            self.warn(
-                                "S203",
-                                e.pos,
-                                "Cannot exclude a zero divisor.",
-                                "Require a nonzero divisor before division or remainder.",
-                            );
-                        }
-                        Range(
-                            0,
-                            if *op == B::Div {
-                                x.1 / y.0.max(1)
-                            } else {
-                                x.1.min(y.1.saturating_sub(1))
-                            },
-                        )
+                    B::Div | B::Rem if y.0 == 0 => {
+                        self.warn(
+                            "S203",
+                            e.pos,
+                            "Cannot exclude a zero divisor.",
+                            "Require a nonzero divisor before division or remainder.",
+                        );
                     }
-                    _ => ANY,
+                    _ => {}
                 }
+                x.binary(*op, y)
             }
             (Val::Not(inner), ExprKind::Not(arg)) => {
-                self.expr(facts, inner, arg, cu);
+                self.expr(facts, inner, arg, cu, effects);
                 ANY
             }
             (Val::TokenBalance(_), _) => {
@@ -309,36 +398,36 @@ impl Report<'_> {
                 if matches!(v, Val::State { .. } | Val::Balance) {
                     *cu += 60;
                 }
-                slot(v)
-                    .and_then(|s| facts.ranges.get(&s).copied())
-                    .unwrap_or(ANY)
+                facts.range(v)
             }
         }
     }
 
-    fn block(&mut self, env: &mut Facts, ops: &[Op], stmts: &[Stmt]) -> u64 {
+    fn block(&mut self, env: &mut Facts, ops: &[Op], stmts: &[Stmt], effects: &mut Effects) -> u64 {
         assert_eq!(ops.len(), stmts.len());
         let mut cu = 0;
         let mut locals = Vec::new();
         for (op, stmt) in ops.iter().zip(stmts) {
             match (op, stmt) {
-                (Op::Let { name, value, .. }, Stmt::Let { value: e, .. }) => {
-                    let range = self.expr(env, value, e, &mut cu);
+                (Op::Let { name, value, ty }, Stmt::Let { value: e, .. }) => {
+                    let range = self.expr(env, value, e, &mut cu, effects);
                     let local = Slot::Binding(name.clone());
-                    env.bind(local.clone(), range, env.trusted(value));
+                    env.bind(local.clone(), range, value, *ty);
                     locals.push(local);
                 }
-                (Op::Set { offset, value, .. }, Stmt::SetState { value: e, pos, .. }) => {
+                (Op::Set { offset, value, ty }, Stmt::SetState { value: e, pos, .. }) => {
+                    effects.writes.insert(*offset);
                     if env.interacted {
                         self.warn("S301", *pos, "State write after an external transfer.",
                                   "Prefer effects before interactions. The stock runtime does not allow arbitrary callbacks.");
                     }
-                    let range = self.expr(env, value, e, &mut cu);
-                    env.bind(Slot::Field(*offset), range, env.trusted(value));
+                    let range = self.expr(env, value, e, &mut cu, effects);
+                    env.bind(Slot::Field(*offset), range, value, *ty);
                     cu += 100;
                 }
-                (Op::Require { cond, .. }, Stmt::Require { cond: e, pos, .. }) => {
-                    self.expr(env, cond, e, &mut cu);
+                (Op::Require { cond, code }, Stmt::Require { cond: e, pos, .. }) => {
+                    effects.requires.push(*code);
+                    self.expr(env, cond, e, &mut cu, effects);
                     if matches!(cond, Val::Bool(true)) {
                         self.warn(
                             "S102",
@@ -359,19 +448,19 @@ impl Report<'_> {
                         ..
                     },
                 ) => {
-                    self.expr(env, cond, e, &mut cu);
+                    self.expr(env, cond, e, &mut cu, effects);
                     if let Val::Bool(taken) = cond {
                         cu += if *taken {
-                            self.block(env, then, left)
+                            self.block(env, then, left, effects)
                         } else {
-                            self.block(env, els, right)
+                            self.block(env, els, right, effects)
                         };
                     } else {
                         let mut other = env.clone();
                         env.assume(cond, true);
                         other.assume(cond, false);
-                        let yes = self.block(env, then, left);
-                        let no = self.block(&mut other, els, right);
+                        let yes = self.block(env, then, left, effects);
+                        let no = self.block(&mut other, els, right, effects);
                         env.join(&other);
                         cu += yes.max(no);
                     }
@@ -381,17 +470,31 @@ impl Report<'_> {
                     Op::TransferToken { to, amount, .. },
                     Stmt::TransferToken { pos, amount: e, .. },
                 ) => {
-                    if !env.trusted(to) {
-                        self.warn("S101", *pos, "Signed transfer has no entry-state recipient constraint.",
+                    effects.read(to);
+                    let kind = if let Op::TransferToken { from, .. } = op {
+                        effects.read(from);
+                        if slot(from).is_some_and(|s| env.token2022.contains(&s)) {
+                            Kind::Token2022
+                        } else {
+                            Kind::Spl
+                        }
+                    } else {
+                        Kind::System
+                    };
+                    let trusted = env.trusted(to);
+                    if !trusted {
+                        self.warn("S101", *pos, "Cannot establish an entry-state recipient constraint for this transfer.",
                                   "Require the recipient to equal a configured address, e.g. require to == self.recipient, before the transfer.");
                     }
-                    let r = self.expr(env, amount, e, &mut cu);
+                    let r = self.expr(env, amount, e, &mut cu, effects);
                     if r.1 == u64::MAX && !matches!(amount, Val::Int(_)) {
                         self.warn("S103", *pos, "No static transfer cap below u64::MAX was established.",
                                   "If a fixed spending limit is required, check amount <= CAP before transferring.");
                     }
+                    effects.transfer(*pos, kind, trusted, r);
                     env.interacted = true;
-                    cu += if matches!(op, Op::Transfer { .. }) {
+                    cu += if matches!(kind, Kind::System) {
+                        env.spend.add(r);
                         SOL
                     } else {
                         SPL
@@ -401,8 +504,7 @@ impl Report<'_> {
             }
         }
         for local in locals {
-            env.destinations.remove(&local);
-            env.ranges.remove(&local);
+            env.forget(&local);
         }
         cu
     }
@@ -411,20 +513,33 @@ impl Report<'_> {
 pub fn analyze<'a>(ast: &Vault, program: &'a Program) -> Report<'a> {
     let mut report = Report {
         warnings: Vec::new(),
-        costs: Vec::new(),
+        functions: Vec::new(),
+        state: &program.state,
+        budget: Budget::Absent,
     };
+    report.budget = Budget::read(ast, &mut report);
     for (f, src) in program.funcs.iter().zip(&ast.funcs) {
         let mut env = Facts::default();
+        let mut effects = Effects::default();
+        for (name, constraint) in &f.constraints {
+            if matches!(constraint, Constraint::Token2022 { .. }) {
+                env.token2022.insert(Slot::Binding(name.clone()));
+            }
+        }
         for field in &program.state {
             if field.ty == Type::Address {
                 env.destinations.insert(Slot::Field(field.offset));
             }
         }
-        let execute =
-            DISPATCH + 16 * f.params.len() as u64 + report.block(&mut env, &f.body, &src.body);
-        report.costs.push(Cost {
-            name: &f.name,
+        let execute = DISPATCH
+            + 16 * f.params.len() as u64
+            + report.block(&mut env, &f.body, &src.body, &mut effects);
+        effects.spend = env.spend;
+        report.budget.check(env.spend, src.pos, &mut report);
+        report.functions.push(FunctionReport {
+            function: f,
             execute,
+            effects,
         });
     }
     report

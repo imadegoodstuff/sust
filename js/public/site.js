@@ -97,6 +97,18 @@ function showReport(report) {
   for (const f of report.functions) {
     out.append(`${f.name}  ≈ ${num(f.estimatedCu)} CU\n`, el("i", `Verify ${num(f.verifyCu)} + Execute ${num(f.executeCu)}\n`));
   }
+  out.append(el("b", "\nEffects by function\n"));
+  for (const { name, effects: e } of report.functions) {
+    if (!e) continue;
+    out.append(el("b", `${name}\n`));
+    out.append(`  Reads   ${e.stateReads.join(", ") || "—"}\n  Writes  ${e.stateWrites.join(", ") || "—"}\n`);
+    for (const a of e.accountConstraints) out.append(`  ${a.parameter}: ${a.constraint}\n`);
+    for (const t of e.transfers) {
+      out.append(`  L${t.line}  ${t.kind} · ${t.recipientConstraint} · max ${t.amountUpperBound ?? "unknown"} base units\n`);
+    }
+    out.append(el("i", `  SOL upper bound: ${e.solUpperBoundLamports ?? "unknown"} lamports\n`));
+    if (e.solBudgetLamports != null) out.append(`  Budget ${e.solBudgetLamports} lamports · ${e.solBudgetStatus}\n`);
+  }
   out.append(`\n${report.estimate}\n\n`, el("b", "Runtime assumptions\n"),
     ...report.runtimeAssumptions.map(rule => `· ${rule}\n`), el("i", `\n${report.scope}\n`));
   const help = el("a", "Policy reference ↗");

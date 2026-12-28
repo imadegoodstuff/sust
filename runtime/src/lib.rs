@@ -44,6 +44,9 @@ use solana_program::{
 use solana_system_interface::{instruction as system_instruction, program as system_program};
 use sust_slh::{State, PK_LEN, SIG_LEN, STAGES};
 
+mod accounts;
+pub mod v2;
+
 /// Domain tag hashed into every message.
 pub const DOMAIN: &[u8] = b"SUST-V1/call";
 /// SLH-DSA context string (FIPS 205 section 10.2).
@@ -121,6 +124,11 @@ pub enum SustError {
     BadArguments = 0x5310,
     MissingAccount = 0x5311,
     NotTokenAccount = 0x5312,
+    SessionExpired = 0x5313,
+    WrongDomain = 0x5314,
+    RecoveryPending = 0x5315,
+    RecoveryNotReady = 0x5316,
+    StaleKey = 0x5317,
 }
 
 impl From<SustError> for ProgramError {
@@ -156,6 +164,12 @@ macro_rules! entrypoint {
             accounts: &[$crate::solana_program::account_info::AccountInfo],
             data: &[u8],
         ) -> $crate::ProgramResult {
+            #[cfg(feature = "sust-v2")]
+            {
+                const GENESIS: [u8; 32] = include!("genesis.rs");
+                $crate::v2::process(program_id, accounts, data, &$program, &GENESIS)
+            }
+            #[cfg(not(feature = "sust-v2"))]
             $crate::process(program_id, accounts, data, &$program)
         }
     };
@@ -363,9 +377,14 @@ fn write(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramR
     let session = next_account_info(it)?;
     require_session(program_id, session, authority)?;
 
+    let mut d = session.try_borrow_mut_data()?;
+    append_chunk(&mut d, SESSION_HEADER, data)
+}
+
+fn append_chunk(d: &mut [u8], header: usize, data: &[u8]) -> ProgramResult {
+    if data.len() < 3 { return Err(SustError::BadInstruction.into()); }
     let offset = rd_u16(data, 0) as usize;
     let chunk = &data[2..];
-    let mut d = session.try_borrow_mut_data()?;
     if d[S_STATUS] != STATUS_FILLING {
         return Err(SustError::WrongStatus.into());
     }
@@ -377,7 +396,7 @@ fn write(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8]) -> ProgramR
     if end > SIG_LEN {
         return Err(SustError::SignatureTooLong.into());
     }
-    d[SESSION_HEADER + written..SESSION_HEADER + end].copy_from_slice(chunk);
+    d[header + written..header + end].copy_from_slice(chunk);
     d[S_WRITTEN..S_WRITTEN + 2].copy_from_slice(&(end as u16).to_le_bytes());
     if end == SIG_LEN {
         d[S_STATUS] = STATUS_VERIFYING;
@@ -412,7 +431,11 @@ fn verify(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8], vault_len:
     let mut pk = [0u8; PK_LEN];
     pk.copy_from_slice(&vault.try_borrow_data()?[V_PQ_PK..V_PQ_PK + PK_LEN]);
 
-    let (header, sig) = d.split_at_mut(SESSION_HEADER);
+    verify_chunks(&mut d, SESSION_HEADER, &pk, max_stages, SLH_CONTEXT)
+}
+
+fn verify_chunks(d: &mut [u8], header_len: usize, pk: &[u8; PK_LEN], max_stages: u8, context: &[u8]) -> ProgramResult {
+    let (header, sig) = d.split_at_mut(header_len);
     let sig: &[u8; SIG_LEN] = (&*sig).try_into().map_err(|_| SustError::WrongAccountType)?;
 
     let mut st = State::new();
@@ -423,11 +446,11 @@ fn verify(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8], vault_len:
 
     let mut message = [0u8; 32];
     message.copy_from_slice(&header[S_MESSAGE..S_MESSAGE + 32]);
-    let prefix = sust_slh::pure_header(SLH_CONTEXT.len() as u8);
-    let m_prime: [&[u8]; 4] = [&prefix, SLH_CONTEXT, &message, &[]];
+    let prefix = sust_slh::pure_header(context.len() as u8);
+    let m_prime: [&[u8]; 4] = [&prefix, context, &message, &[]];
 
     for _ in 0..max_stages {
-        if !st.step::<Syscall>(&pk, sig, &m_prime) {
+        if !st.step::<Syscall>(pk, sig, &m_prime) {
             break;
         }
     }
@@ -437,7 +460,7 @@ fn verify(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8], vault_len:
     header[S_IDX_TREE..S_IDX_TREE + 8].copy_from_slice(&st.idx_tree.to_le_bytes());
     header[S_IDX_LEAF..S_IDX_LEAF + 2].copy_from_slice(&st.idx_leaf.to_le_bytes());
     if st.stage >= STAGES {
-        header[S_STATUS] = if st.accepted(&pk) { STATUS_VERIFIED } else { STATUS_FAILED };
+        header[S_STATUS] = if st.accepted(pk) { STATUS_VERIFIED } else { STATUS_FAILED };
         msg!("sust: verification finished, status {}", header[S_STATUS]);
     }
     Ok(())
