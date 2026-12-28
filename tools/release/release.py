@@ -116,7 +116,7 @@ def environment(root):
     return env
 
 
-def build(inputs, genesis):
+def build(inputs, genesis, *, include_audit=False):
     with tempfile.TemporaryDirectory(prefix="sust-release-") as tmp:
         root = Path(tmp).resolve()
         for name, data in inputs.items():
@@ -165,13 +165,15 @@ def build(inputs, genesis):
             "solana.json": (out / f"{crate.name}.solana.json").read_bytes(),
             "Pair.lean": pair.read_bytes(), "Cargo.lock": lock, "Cargo.toml": manifest,
         }
+        if include_audit:
+            artifacts["audit.json"] = (out / f"{crate.name}.audit.json").read_bytes()
         sidecar = (out / f"{crate.name}.domain.json").read_bytes()
         artifacts.update(domain_artifacts(crate, sidecar, manifest, genesis))
         compare(inputs, {name: (root / name).read_bytes() for name in inputs}, "input drift")
         return artifacts, versions
 
 
-def reproduce(source, genesis, directory=None):
+def reproduce(source, genesis, directory=None, *, include_audit=False):
     inputs = snapshot(source)
     if directory is not None:
         files = read_bundle(directory, genesis)
@@ -181,12 +183,16 @@ def reproduce(source, genesis, directory=None):
         require(cert.get("inputs_sha256") == hashes(inputs), "release inputs mismatch")
         require(cert.get("artifacts_sha256") == hashes(files), "release artifacts mismatch")
     print("Clean build 1/2", file=sys.stderr)
-    artifacts, tools = build(inputs, genesis)
+    options = {"include_audit": True} if include_audit else {}
+    artifacts, tools = build(inputs, genesis, **options)
     print("Clean build 2/2", file=sys.stderr)
-    second, versions = build(inputs, genesis)
+    second, versions = build(inputs, genesis, **options)
     compare(artifacts, second, "clean build")
     compare(tools, versions, "toolchain")
     compare(inputs, snapshot(source), "checkout changed during build")
+    # Proof Mode uses the report from these exact builds. Keep the distribution
+    # bundle format unchanged and never accept a report from a supplied bundle.
+    audit = artifacts.pop("audit.json") if include_audit else None
     artifacts[CERT] = canonical({
         "format": "sust-build-v1", "clean_builds": 2, "arch": "v3",
         "domain": domain(genesis),
@@ -195,6 +201,8 @@ def reproduce(source, genesis, directory=None):
     })
     if directory is not None:
         compare(artifacts, read_bundle(directory, genesis), "release")
+    if include_audit:
+        artifacts["audit.json"] = audit
     return artifacts
 
 

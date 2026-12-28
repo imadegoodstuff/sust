@@ -49,6 +49,18 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             release.publish(self.bundle, actual, None)
 
+    def test_proof_report_is_local_and_both_builds_must_agree(self):
+        self.simulate()
+        self.build.side_effect = lambda *a, include_audit: (
+            {**self.outputs, "audit.json": b"local"}, self.tools.copy())
+        files = release.reproduce(self.source, None, self.bundle, include_audit=True)
+        self.assertEqual(files.pop("audit.json"), b"local")
+        self.assertEqual(files, release.read_bundle(self.bundle, None))
+        self.build.side_effect = [({**self.outputs, "audit.json": value}, self.tools)
+                                  for value in (b"first", b"second")]
+        with self.assertRaisesRegex(ValueError, "clean build mismatch: audit.json"):
+            release.reproduce(self.source, None, include_audit=True)
+
     def test_every_artifact_is_checked_even_with_forged_hash(self):
         self.simulate()
         cert_path = self.bundle / release.CERT

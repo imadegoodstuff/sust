@@ -33,6 +33,14 @@ test('completions respect comments, function and nested block scope', () => {
   assert.equal(hover(text, position(text, text.length), null).contents.value, 'self.key: address');
 });
 
+test('invariants suggest applicable declarations and existing guarded functions', () => {
+  const prefix = 'vault V { guarded fn redeem() {} invariant one_use: ';
+  const labels = s => complete(s, position(s, s.length)).map(item => item.label);
+  assert.deepEqual(labels(prefix), ['single_use', 'sol_per_call', 'authority', 'recipient', 'conserve_sol', 'exit']);
+  assert.deepEqual(labels(prefix + 'single_use('), ['redeem']);
+  assert.deepEqual(labels(prefix + 'rec'), ['recipient']);
+});
+
 test('only a trusted user setting enables VS Code compiler features', () => {
   assert.throws(() => validatePath('sustc'));
   assert.throws(() => validatePath('\\\\server\\share\\sustc.exe'));

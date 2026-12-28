@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, Default)]
 pub(super) struct Spend {
     lower: u128,
-    upper: u128,
+    pub(super) upper: u128,
 }
 
 impl Spend {
@@ -54,7 +54,7 @@ impl Status {
 
 // The checker folds uses of constants but Program does not retain declarations.
 // Only evaluate the checked u64 constant grammar, never runtime expressions.
-fn constant(e: &Expr, values: &BTreeMap<&str, u64>) -> Option<u64> {
+pub(super) fn constant(e: &Expr, values: &BTreeMap<&str, u64>) -> Option<u64> {
     match &e.kind {
         ExprKind::Int(n) => Some(*n),
         ExprKind::Name(n) => values.get(n.as_str()).copied(),
@@ -74,20 +74,24 @@ fn constant(e: &Expr, values: &BTreeMap<&str, u64>) -> Option<u64> {
     }
 }
 
+pub(super) fn constants(ast: &Vault) -> BTreeMap<&str, u64> {
+    let mut values = BTreeMap::new();
+    for k in &ast.consts {
+        if k.ty == Type::U64 {
+            if let Some(value) = constant(&k.value, &values) {
+                values.insert(k.name.as_str(), value);
+            }
+        }
+    }
+    values
+}
+
 impl Budget {
     pub(super) fn read(ast: &Vault, report: &mut Report<'_>) -> Self {
         let Some(index) = ast.consts.iter().position(|k| k.name == "MAX_SOL_PER_CALL") else {
             return Self::Absent;
         };
-        let mut values = BTreeMap::new();
-        for k in &ast.consts[..=index] {
-            if k.ty == Type::U64 {
-                if let Some(value) = constant(&k.value, &values) {
-                    values.insert(k.name.as_str(), value);
-                }
-            }
-        }
-        if let Some(&limit) = values.get("MAX_SOL_PER_CALL") {
+        if let Some(&limit) = constants(ast).get("MAX_SOL_PER_CALL") {
             return Self::Valid(limit);
         }
         report.warn(
@@ -280,7 +284,7 @@ mod tests {
     fn inspect(src: &str, check: impl FnOnce(&Report<'_>)) {
         let ast = crate::parse::parse(crate::lex::lex(src).unwrap()).unwrap();
         let program = crate::check::check(&ast).unwrap();
-        check(&super::super::analyze(&ast, &program));
+        check(&super::super::analyze(&ast, &program).unwrap());
     }
 
     fn budget(body: &str, check: impl FnOnce(&Report<'_>)) {

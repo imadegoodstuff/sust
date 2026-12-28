@@ -44,6 +44,7 @@ pub fn format(src: &str) -> Result<String, Error> {
 enum Member<'a> {
     Const(&'a Const),
     State(Pos),
+    Invariant(&'a parse::Invariant),
     Func(&'a Func),
 }
 
@@ -130,6 +131,7 @@ impl Printer {
         let mut members: Vec<(Pos, Member)> = Vec::new();
         members.extend(v.consts.iter().map(|c| (c.pos, Member::Const(c))));
         members.extend(v.state_span.map(|(pos, end)| (pos, Member::State(end))));
+        members.extend(v.invariants.iter().map(|i| (i.pos, Member::Invariant(i))));
         members.extend(v.funcs.iter().map(|f| (f.pos, Member::Func(f))));
         members.sort_by_key(|(pos, _)| (pos.line, pos.col));
 
@@ -140,6 +142,10 @@ impl Printer {
                     self.push(1, &format!("const {}: {} = {}", c.name, c.ty.name(), expr(&c.value, 0)));
                 }
                 Member::State(end) => self.state(&v.state, end),
+                Member::Invariant(i) => {
+                    let args = i.args.iter().map(|a| expr(a, 0)).collect::<Vec<_>>().join(", ");
+                    self.push(1, &format!("invariant {}: {}({args})", i.id, i.kind));
+                }
                 Member::Func(f) => self.func(f),
             }
         }

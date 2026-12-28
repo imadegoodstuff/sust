@@ -1,0 +1,67 @@
+
+-- Addresses are relative to a prevalidated, writable state slice (r1).
+abbrev Mem := Nat → UInt8
+abbrev Result := UInt64 × Mem
+
+def put (m : Mem) (i : Nat) (v : UInt8) : Mem :=
+  fun j => if j = i then v else m j
+
+def consume (m : Mem) : Result :=
+  if fresh (m used) then (0, put m used 1) else (0x5400, m)
+
+-- Decode directly from bytes. Restrict register forms, nonnegative offsets,
+-- immediate widths and reserved fields. No fall-through past end or unknown op.
+def run : Nat → List UInt8 → Mem → UInt64 → UInt64 → Option Result
+  | 0, _, _, _, _ => none
+  | n+1, code, m, r0, r2 =>
+    match code with
+    | 0xb7 :: 0 :: 0 :: 0 :: lo :: hi :: 0 :: 0 :: rest =>
+      run n rest m (lo.toUInt64 + hi.toUInt64 * 256) r2
+    | 0x71 :: 0x12 :: off :: 0 :: 0 :: 0 :: 0 :: 0 :: rest =>
+      if off.toNat < stateLen then run n rest m r0 (m off.toNat).toUInt64 else none
+    | 0x55 :: 2 :: skip :: 0 :: 0 :: 0 :: 0 :: 0 :: rest =>
+      run n (if r2 == 0 then rest else rest.drop (8 * skip.toNat)) m r0 r2
+    | 0x72 :: 1 :: off :: 0 :: v :: 0 :: 0 :: 0 :: rest =>
+      if off.toNat < stateLen then run n rest (put m off.toNat v) r0 r2 else none
+    | 0x95 :: 0 :: 0 :: 0 :: 0 :: 0 :: 0 :: 0 :: _ => some (r0, m)
+    | _ => none
+
+def text : List UInt8 := @BYTES@
+
+theorem in_bounds : used < stateLen ∧ text.length = 48 := by decide
+
+-- Both branches reduce on the literal bytes, for arbitrary memory and registers.
+theorem refines (m : Mem) (a b : UInt64) :
+    run 6 text m a b = some (consume m) := by
+  change run 3 (if (m used).toUInt64 == 0 then text.drop 24 else text.drop 40)
+    m 0x5400 (m used).toUInt64 = _
+  by_cases h : m used = 0
+  · simp only [consume, fresh, h, beq_self_eq_true, ↓reduceIte]
+    rfl
+  · have hn : (m used).toUInt64 ≠ 0 := by
+      intro e
+      apply h
+      simpa using congrArg UInt64.toUInt8 e
+    simp only [consume, fresh, beq_iff_eq, h, hn, ↓reduceIte]
+    rfl
+
+theorem accepted_iff (m : Mem) : (consume m).1 = 0 ↔ m used = 0 := by
+  simp [consume, fresh]
+  split <;> simp_all
+
+theorem frame (m : Mem) (j : Nat) (h : j ≠ used) : (consume m).2 j = m j := by
+  unfold consume
+  split <;> simp [put, h]
+
+theorem rejected (m : Mem) (h : m used ≠ 0) : consume m = (0x5400, m) := by
+  simp [consume, fresh, h]
+
+theorem replay (m : Mem) (a b : UInt64) :
+    run 6 text (consume m).2 a b = some (0x5400, (consume m).2) := by
+  rw [refines, rejected]
+  unfold consume fresh
+  split <;> simp_all [put]
+
+#print axioms refines
+#print axioms replay
+end Examples.SustConsume

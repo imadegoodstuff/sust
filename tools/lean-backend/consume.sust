@@ -1,0 +1,11 @@
+vault Ticket {
+    state {
+        reserved: bool,
+        used: bool,
+    }
+
+    guarded fn consume() {
+        require !self.used
+        self.used = true
+    }
+}

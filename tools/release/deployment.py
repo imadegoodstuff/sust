@@ -13,7 +13,7 @@ from release import base58, reproduce, require
 LOADER = "BPFLoaderUpgradeab1e11111111111111111111111"
 
 
-def inspect(binary, url, program, cluster, authority):
+def observe(binary, url, program, cluster):
     def solana(*args):
         cmd = ["solana", "--url", url, "--commitment", "finalized", *args]
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
@@ -26,10 +26,11 @@ def inspect(binary, url, program, cluster, authority):
                 data.get("owner") == LOADER, "not the expected upgradeable-loader program")
         require("authority" in data, "missing upgrade authority field")
         actual = data["authority"]
-        if authority is None:
-            require(actual in (None, "none", "None"), "program still upgradeable or unknown authority")
+        if actual in (None, "none", "None"):
+            actual = None
         else:
-            require(actual == authority, "wrong upgrade authority")
+            require(isinstance(actual, str), "unknown upgrade authority")
+            base58(actual)
         require(type(data.get("lastDeploySlot")) is int and data["lastDeploySlot"] >= 0,
                 "missing deployment slot")
         require(type(data.get("dataLen")) is int and data["dataLen"] >= len(binary),
@@ -45,7 +46,16 @@ def inspect(binary, url, program, cluster, authority):
     require(len(data) == before[1] and data.startswith(binary) and not any(data[len(binary):]),
             "deployed bytes differ from program.so")
     require(show() == before, "program changed during inspection")
-    return before[0]
+    return before[0], before[2]
+
+
+def inspect(binary, url, program, cluster, authority):
+    slot, actual = observe(binary, url, program, cluster)
+    if authority is None:
+        require(actual is None, "program still upgradeable or unknown authority")
+    else:
+        require(actual == authority, "wrong upgrade authority")
+    return slot
 
 
 def main():

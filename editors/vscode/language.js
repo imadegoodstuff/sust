@@ -30,6 +30,13 @@ const docs = new Map(Object.entries({
   state: 'Persistent vault fields, initially zero. Read or write them using self.field.',
   self: 'The current vault state. Use self.field to access a field.',
   const: 'A typed constant evaluated at compile time.',
+  invariant: 'invariant id: kind(args) — compile-time source obligation, not an ELF proof.',
+  single_use: 'single_use(fn, self.flag) — at most one successful call per fresh vault.',
+  sol_per_call: 'sol_per_call(limit) — maximum gross explicit SOL transfers per call in lamports.',
+  authority: 'authority(fn, signer, self.owner) — pin a signer to an entry-state address.',
+  recipient: 'recipient(fn, self.dest) — pin every transfer destination to an entry-state address.',
+  conserve_sol: 'conserve_sol() — require balance coverage in token-free vaults.',
+  exit: 'exit(fn, to) — full SOL withdrawal body, conditional on authorization and runtime resources.',
   guarded: 'Requires verification of a signature over this call before execution.',
   fn: 'Declares a guarded vault entry point.',
   let: 'Binds an immutable local value in the current block.',
@@ -125,6 +132,10 @@ function complete(text, pos) {
     for (const label of words) items.push({ label, kind, detail: docs.get(label) });
   }
   if (at.field) items.push(...ctx.fields.values());
+  else if (ctx.depth === 1 && /\binvariant\s+\w+\s*:$/.test(at.before))
+    add(['single_use', 'sol_per_call', 'authority', 'recipient', 'conserve_sol', 'exit'], 3);
+  else if (ctx.depth === 1 && /\binvariant\s+\w+\s*:\s*(single_use|authority|recipient|exit)\s*\($/.test(at.before))
+    items.push(...ctx.functions.values());
   else if (at.before.endsWith(':')) add(ctx.parameters ? parameterTypes : types, 7);
   else if (!ctx.depth) add(['vault'], 14);
   else if (ctx.depth === 1) {
@@ -132,7 +143,7 @@ function complete(text, pos) {
     else if (/[=(+*/%!-]$/.test(at.before)) {
       add(['true', 'false'], 12);
       items.push(...ctx.names.values());
-    } else add(['const', 'state', 'guarded'], 14);
+    } else add(['const', 'state', 'guarded', 'invariant'], 14);
   } else if (ctx.body) {
     add(['let', 'require', 'if', 'else', 'self'], 14);
     add(['true', 'false'], 12);

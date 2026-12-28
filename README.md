@@ -73,6 +73,25 @@ In VS Code user settings set `sust.compilerPath` to a trusted absolute path.
 - [Key configurations](js/KEYS.md): SLH-DSA or hybrid SLH-DSA + Ed25519, offline migration plans and separate SLH-DSA + ML-DSA-65 file approvals.
 - [AI assistant](https://sustlanguage.com/docs#agents): `sust_design` in an MCP client, or `node tools/assistant/sust-ai.mjs --verify "Your goal"` with `SUST_AI_URL`, `SUST_AI_MODEL` and optional `SUST_AI_KEY`. The CLI sends the goal, example and compile feedback to your configured chat-completions provider, up to three calls. It does not execute or deploy drafts.
 
+## Proof Mode (local, V2)
+
+Try `sustc audit tools/proof/examples/permit.sust --strict` with a current
+compiler. The [six source invariants](sustc/INVARIANTS.md) are compile-time
+obligations, not assertions that the compiler is verified. A failed obligation
+rejects the program even without `--strict`.
+
+The [local verifier and MCP policy](tools/proof/README.md) combine fresh
+double builds, extracted Lean checks, finalized program bytes, upgrade
+authority and a list of all entry points that may write each state field.
+`sust_verify_program` starts a job, `sust_evidence` reads its scope and
+`sust_proof_agent` checks one pinned function. Proof Mode removes the signing
+and key generation tools. `ALLOW` is not a transaction approval.
+
+The [V2 rotation SDK](js/AGILITY-POLICY.md) can bind this evidence digest
+to local threshold approvals including a Passkey. The separate
+[Lean backend experiment](tools/lean-backend/RESEARCH.md) checks a 48-byte
+one-shot body in a restricted instruction model, not a deployed ELF.
+
 ## Cluster-pinned V2
 
 ```sh

@@ -3,9 +3,11 @@
 //! budget declaration (constant declarations do not survive lowering).
 #[path = "effects.rs"]
 mod effects;
+#[path = "invariants.rs"]
+mod invariants;
 
 use crate::check::{Function, Op, Program, StateField, Val};
-use crate::lex::Pos;
+use crate::lex::{Error, Pos};
 use crate::parse::{BinOp as B, Expr, ExprKind, Stmt, Type, Vault};
 use effects::{Budget, Effects, Kind, Spend};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +37,7 @@ pub struct Report<'a> {
     functions: Vec<FunctionReport<'a>>,
     state: &'a [StateField],
     budget: Budget,
+    invariants: Vec<invariants::Checked>,
 }
 
 impl Report<'_> {
@@ -109,9 +112,15 @@ impl Report<'_> {
             })
             .collect::<Vec<_>>()
             .join(",");
+        let invariants = if self.invariants.is_empty() {
+            String::new()
+        } else {
+            let items = self.invariants.iter().map(invariants::Checked::json).collect::<Vec<_>>();
+            format!(r#""invariants":[{}],"#, items.join(","))
+        };
         format!(
             concat!(
-                r#"{{"schema":1,"warningCount":{},"diagnostics":[{}],"functions":[{}],"#,
+                r#"{{"schema":1,"warningCount":{},"diagnostics":[{}],"functions":[{}],{}"#,
                 r#""estimate":"Static Verify + Execute estimate, not a limit. Excludes session, uploads and fees.","#,
                 r#""runtimeAssumptions":["Signed program, vault, nonce, selector and arguments","#,
                 r#""Checked nonce increment before dispatch","System and runtime-supported SPL Token CPIs only"],"#,
@@ -119,7 +128,8 @@ impl Report<'_> {
             ),
             self.warnings.len(),
             diagnostics,
-            functions
+            functions,
+            invariants
         )
     }
 }
@@ -510,12 +520,13 @@ impl Report<'_> {
     }
 }
 
-pub fn analyze<'a>(ast: &Vault, program: &'a Program) -> Report<'a> {
+pub fn analyze<'a>(ast: &Vault, program: &'a Program) -> Result<Report<'a>, Error> {
     let mut report = Report {
         warnings: Vec::new(),
         functions: Vec::new(),
         state: &program.state,
         budget: Budget::Absent,
+        invariants: Vec::new(),
     };
     report.budget = Budget::read(ast, &mut report);
     for (f, src) in program.funcs.iter().zip(&ast.funcs) {
@@ -542,7 +553,8 @@ pub fn analyze<'a>(ast: &Vault, program: &'a Program) -> Report<'a> {
             effects,
         });
     }
-    report
+    report.invariants = invariants::check(ast, program, &report.functions)?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -552,7 +564,7 @@ mod tests {
         let src = format!("vault V {{ state {{ dest: address, n: u64 }} guarded fn pay(to: address, a: u64, flag: bool) {{ {body} }} }}");
         let ast = crate::parse::parse(crate::lex::lex(&src).unwrap()).unwrap();
         let p = crate::check::check(&ast).unwrap();
-        analyze(&ast, &p).warnings.iter().map(|d| d.code).collect()
+        analyze(&ast, &p).unwrap().warnings.iter().map(|d| d.code).collect()
     }
 
     #[test]

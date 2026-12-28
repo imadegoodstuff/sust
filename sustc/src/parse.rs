@@ -4,6 +4,7 @@
 //! file    := "vault" IDENT "{" member* "}"
 //! member  := "const" IDENT ":" type "=" expr
 //!          | "state" "{" (IDENT ":" type ","?)* "}"
+//!          | "invariant" IDENT ":" IDENT "(" expr,* ")"
 //!          | "guarded" "fn" IDENT "(" (IDENT ":" param_type),* ")" block
 //! type    := "u64" | "bool" | "address"
 //! param_type := type | "signer" | "treasury_pda" | "pda" "(" IDENT ")"
@@ -63,10 +64,21 @@ pub struct Vault {
     pub consts: Vec<Const>,
     pub state: Vec<Field>,
     pub funcs: Vec<Func>,
+    pub invariants: Vec<Invariant>,
     /// Where the `state` block starts and where its `}` is.
     pub state_span: Option<(Pos, Pos)>,
     /// The vault's closing `}`.
     pub end: Pos,
+}
+
+/// Source-only declarations. Argument roles depend on the invariant kind,
+/// and are resolved after all functions and their types are known.
+#[derive(Debug)]
+pub struct Invariant {
+    pub id: String,
+    pub kind: String,
+    pub args: Vec<Expr>,
+    pub pos: Pos,
 }
 
 #[derive(Debug)]
@@ -421,6 +433,7 @@ impl Parser {
             consts: vec![],
             state: vec![],
             funcs: vec![],
+            invariants: vec![],
             state_span: None,
             end: Pos { line: 0, col: 0 },
         };
@@ -452,6 +465,21 @@ impl Parser {
                 }
                 v.state_span = Some((pos, self.pos()));
                 self.expect_sym("}")?;
+            } else if self.eat_word("invariant") {
+                // Contextual, so old bindings named `invariant` remain valid.
+                let id = self.name("an invariant id")?;
+                self.expect_sym(":")?;
+                let kind = self.name("an invariant kind")?;
+                self.expect_sym("(")?;
+                let mut args = vec![];
+                while !self.is_sym(")") {
+                    args.push(self.expr()?);
+                    if !self.eat_sym(",") {
+                        break;
+                    }
+                }
+                self.expect_sym(")")?;
+                v.invariants.push(Invariant { id, kind, args, pos });
             } else if self.eat_word("guarded") {
                 self.expect_word("fn")?;
                 let name = self.name("a function name")?;
@@ -472,7 +500,7 @@ impl Parser {
                 ));
             } else {
                 return Err(self.error(format!(
-                    "expected 'const', 'state' or 'guarded fn', found {}",
+                    "expected 'const', 'state', 'invariant' or 'guarded fn', found {}",
                     self.describe()
                 )));
             }

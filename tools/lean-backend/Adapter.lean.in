@@ -1,0 +1,21 @@
+
+-- Experimental ABI: one signing, writable, program-owned test record.
+-- No Sust vault header, session, nonce or signature verification here.
+def entrypoint (input : Ptr) : SolanaM Unit := do
+  let count ← Input.numAccounts input
+  SolanaM.require (count == 1) Err.invalidInstructionData
+  let (acc, ix, pid) ← Input.parseStrict1 input
+  AccountView.requireSigner acc
+  AccountView.requireWritable acc
+  let owned ← pubkeyEq (AccountView.ownerPtr acc) pid
+  SolanaM.require owned Err.illegalOwner
+  let size ← AccountView.dataLen acc
+  SolanaM.require (size == stateLen) Err.invalidAccountData
+  SolanaM.require (ix.len == 1) Err.invalidInstructionData
+  let selector ← loadU8 ix.ptr 0
+  SolanaM.require (selector == 0) Err.invalidInstructionData
+  let old ← AccountView.readDataU8 acc used
+  SolanaM.require (fresh old) 0x5400
+  AccountView.writeDataU8 acc used 1
+
+end Examples.SustConsume

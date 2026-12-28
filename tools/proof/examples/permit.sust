@@ -1,0 +1,25 @@
+vault Permit {
+    const AMOUNT: u64 = 1_000_000
+
+    state {
+        used: bool,
+        payee: address,
+    }
+
+    invariant one_use: single_use(redeem, self.used)
+    invariant cap: sol_per_call(AMOUNT)
+    invariant only_payee: recipient(redeem, self.payee)
+    invariant funded: conserve_sol()
+
+    guarded fn configure(payee: address) {
+        require !self.used
+        self.payee = payee
+    }
+
+    guarded fn redeem() {
+        require !self.used
+        self.used = true
+        require balance() >= AMOUNT
+        transfer(self.payee, AMOUNT)
+    }
+}

@@ -26,7 +26,12 @@ use std::process::{Command, ExitCode};
 
 /// Source text to checked program.
 pub fn compile(src: &str) -> Result<check::Program, lex::Error> {
-    check::check(&parse::parse(lex::lex(src)?)?)
+    let ast = parse::parse(lex::lex(src)?)?;
+    let program = check::check(&ast)?;
+    if !ast.invariants.is_empty() {
+        policy::analyze(&ast, &program)?;
+    }
+    Ok(program)
 }
 
 fn usage() -> ExitCode {
@@ -184,7 +189,10 @@ fn run() -> ExitCode {
         Ok(p) => p,
         Err(e) => return report(e),
     };
-    let mut analysis = policy::analyze(&ast, &program);
+    let mut analysis = match policy::analyze(&ast, &program) {
+        Ok(a) => a,
+        Err(e) => return report(e),
+    };
     analysis.check_deployments(&targets);
     let mismatch = check_runtime && !runtime_matches(&runtime);
     if mismatch { analysis.runtime_changed(); }
@@ -370,7 +378,7 @@ mod tests {
         assert!(!runtime_matches(root));
         let ast = parse::parse(lex::lex("vault V { guarded fn f() {} }").unwrap()).unwrap();
         let p = check::check(&ast).unwrap();
-        let mut report = policy::analyze(&ast, &p);
+        let mut report = policy::analyze(&ast, &p).unwrap();
         report.check_deployments(&[("local", "a"), ("devnet", "b")]);
         assert!(!report.has_warnings());
         report.check_deployments(&[("local", "a"), ("devnet", "a")]);

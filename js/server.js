@@ -22,6 +22,9 @@ import * as sust from "./sdk.js";
 import { createMeter, UsageError } from "./meter.js";
 
 const LOCAL = process.argv.includes("--stdio");
+const proofMode = LOCAL && (process.argv.includes("--proof") || process.env.SUST_PROOF_POLICY !== undefined);
+if (proofMode && !process.env.SUST_PROOF_POLICY) throw Error("Proof mode requires SUST_PROOF_POLICY");
+const proofTools = proofMode ? await import("./proof-agent.js") : null;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MAX_SOURCE = 64 * 1024;
 
@@ -200,7 +203,8 @@ function buildServer(authorization) {
       usage: LOCAL ? { mode: "local" } : meter.policy,
       language: {
         file: "one `vault Name { ... }` per .sust file",
-        members: "const NAME: type = expr | state { field: type, ... } | guarded fn name(param: type, ...) { ... }",
+        members: "const NAME: type = expr | state { field: type, ... } | invariant id: kind(args) | guarded fn name(param: type, ...) { ... }",
+        invariants: "single_use(fn, self.flag), authority(fn, signer, self.owner), recipient(fn, self.dest), conserve_sol(), sol_per_call(lamports), exit(fn, to). Source checks, not ELF proofs.",
         types: "u64, bool, address. Parameters also support signer, treasury_pda, pda(seed), token_account(mint, owner), token2022_account(mint, decimals, owner), associated_token(mint, owner) and associated_token2022(mint, decimals, owner). Call builders derive PDAs and ATAs.",
         statements:
           "let x = expr | self.field = expr | require expr | if expr { } else { } | transfer(to, lamports) | transfer_token(from, to, amount)",
@@ -217,7 +221,7 @@ function buildServer(authorization) {
       call: "sust_build_call packs a call into as few transactions as fit: OpenSession with the first signature bytes, signature bytes, then the last bytes with Verify and Execute",
       compile: "sust_compile returns Rust, Sust IDL, Solana IDL and a source policy report. Use sust_audit for the report alone. Build the .so with sustc build locally.",
       workflow: "Use the sust_design prompt. Preserve the requested recipient and amount rules, review all diagnostics, and recompile after edits. Report estimates are not validator measurements or formal proofs.",
-      keys: LOCAL
+      keys: proofMode ? "Proof mode: no key generation or signing. Use sust_review for local function admission." : LOCAL
         ? "local mode: sust_keygen and sust_sign keep the secret key in a file on this machine"
         : "this server holds no keys; generate and sign locally (node server.js --stdio, or the sust CLI)",
       status: "unaudited; not deployed to devnet or mainnet by this project",
@@ -391,7 +395,9 @@ function buildServer(authorization) {
     }
   );
 
-  if (LOCAL) {
+  if (proofMode) {
+    proofTools.installProofTools(server, process.env.SUST_PROOF_POLICY, guarded);
+  } else if (LOCAL) {
     server.tool(
       "sust_keygen",
       "Generate a key pair on this machine. The secret key is written to keyFile and never returned.",
